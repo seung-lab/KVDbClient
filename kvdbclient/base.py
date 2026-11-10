@@ -105,6 +105,19 @@ class SharedCell(typing.NamedTuple):
         return [stored[at : at + width] for at in range(0, len(stored), width)]
 
 
+class CounterRow(typing.NamedTuple):
+    """The chunk a counter row counts for, and its shard; None for the unsharded row."""
+
+    chunk_id: np.uint64
+    shard: typing.Optional[int]
+
+
+def counter_row(key: bytes) -> CounterRow:
+    """What `counter_key` or `counter_shard_key` built `key` from."""
+    chunk, _, shard = key[1:].partition(b"_")
+    return CounterRow(np.uint64(int(chunk)), int(shard) if shard else None)
+
+
 class Cell:
     """One stored value and its timestamp, as every backend's reads give it.
 
@@ -460,6 +473,10 @@ class SimpleClient(ABC):
     opens_forks = False
     # The open table's fork marker; None for a plain table.
     marker = None
+    # Attribute holding backend's data handle, and that handle's read-only calls;
+    # upstream of a fork, only those pass.
+    DATA_HANDLE = ""
+    READ_CALLS: frozenset[str] = frozenset()
 
     def __init_subclass__(cls, **kwargs):
         """Registers a subclass declaring ``backend_name``; an incomplete one fails."""
@@ -565,17 +582,38 @@ class SimpleClient(ABC):
         """Writes `cell`'s rows beside those its cell holds, which stay whoever else
         writes there meanwhile."""
 
-    @abstractmethod
-    def lock_root(self, node_id, operation_id):
+    def _lock_refused(self, row_key: bytes) -> bool:
+        """Whether this table refuses a lock on `row_key` before any compare-and-set.
+
+        A plain table never does; a fork refuses rows an inherited op left half-written.
+        """
+        return False
+
+    def lock_root(self, node_id, operation_id) -> bool:
         """Locks root node with operation_id to prevent race conditions."""
+        if self._lock_refused(serialize_uint64(node_id)):
+            return False
+        return self._lock_root(node_id, operation_id)
 
     @abstractmethod
-    def lock_root_indefinitely(self, node_id, operation_id, leased: bool = False):
+    def _lock_root(self, node_id, operation_id) -> bool:
+        """The backend's temporal root lock, asked only once the table allows it."""
+
+    def lock_root_indefinitely(
+        self, node_id, operation_id, leased: bool = False
+    ) -> bool:
         """
         Locks root node with operation_id until it is unlocked; it never expires. With
         `leased`, only while the root's newest `lock_root` lock is operation_id's, expired
         or not: once another took the root, even for a moment, it is refused.
         """
+        if self._lock_refused(serialize_uint64(node_id)):
+            return False
+        return self._lock_root_indefinitely(node_id, operation_id, leased)
+
+    @abstractmethod
+    def _lock_root_indefinitely(self, node_id, operation_id, leased: bool) -> bool:
+        """The backend's indefinite root lock, asked only once the table allows it."""
 
     def unlock_root(self, root_id: np.uint64, operation_id: np.uint64):
         """Unlocks root node that is locked with operation_id."""
@@ -602,8 +640,7 @@ class SimpleClient(ABC):
         encoding. Returns True if acquired.
         """
 
-    @abstractmethod
-    def lock_by_row_key_with_indefinite(self, row_key, operation_id):
+    def lock_by_row_key_with_indefinite(self, row_key, operation_id) -> bool:
         """Temporal lock on a row key that also refuses if an indefinite
         lock cell exists on the same row.
 
@@ -613,13 +650,32 @@ class SimpleClient(ABC):
         succeed against a row whose indefinite cell was left set by a
         crashed worker.
         """
+        if self._lock_refused(row_key):
+            return False
+        return self._lock_by_row_key_with_indefinite(row_key, operation_id)
 
     @abstractmethod
-    def lock_by_row_key_indefinitely(self, row_key, operation_id):
+    def _lock_by_row_key_with_indefinite(self, row_key, operation_id) -> bool:
+        """The backend's guarded temporal lock, asked only once the table allows it."""
+
+    @abstractmethod
+    def _put_if_absent(self, row_key: bytes, column, value) -> bool:
+        """Writes `value` to `column`, stamped now, if absent; True if written."""
+
+    def lock_by_row_key_indefinitely(self, row_key, operation_id) -> bool:
         """Acquire the indefinite-column cell on a row key. No expiry;
         persists until released or cleared by operator recovery. Row-key
         counterpart to `lock_root_indefinitely`.
         """
+        if self._lock_refused(row_key):
+            return False
+        return self._lock_by_row_key_indefinitely(row_key, operation_id)
+
+    def _lock_by_row_key_indefinitely(self, row_key, operation_id) -> bool:
+        """Shared indefinite lock: never expires, so only an absent cell is taken."""
+        return self._put_if_absent(
+            row_key, attributes.Concurrency.IndefiniteLock, operation_id
+        )
 
     @abstractmethod
     def unlock_by_row_key(self, row_key, operation_id):
