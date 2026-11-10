@@ -7,6 +7,8 @@ import pytest
 from urllib3.connection import HTTPConnection
 
 from kvdbclient import attributes
+from kvdbclient import exceptions
+from kvdbclient.attributes import TableMeta
 from kvdbclient.base import SharedCell
 from kvdbclient.serializers import serialize_uint64
 
@@ -53,3 +55,9 @@ def test_a_shared_cell_is_written_only_while_its_row_s_lock_is_held(
     client.write([slow])
     (cell,) = client.read_node(node, properties=column)
     assert cell.value.tolist() == [[1, 2], [3, 4]]
+
+
+def test_a_client_that_opens_no_forks_refuses_a_fork_table(client):
+    client.write([client.mutate_row(TableMeta.key, {TableMeta.Fork: "{}"})])
+    with pytest.raises(exceptions.ForkTableError, match="is a fork"):
+        client.read_table_meta()
