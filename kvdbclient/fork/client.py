@@ -261,9 +261,9 @@ class ForkMixin(ABC):
         self._seeded.add(key)
 
     def _own_counters(self, space: IdSpace) -> dict[bytes, int]:
-        """This table's own counters in `space`, uncapped."""
+        """This table's own counters in `space`, uncapped, each read as its newest cell."""
         keys = [key for key, _ in space.rows]
-        rows = self._own_rows(keys, attributes.Concurrency.Counter)
+        rows = self._own_rows(keys, attributes.Concurrency.Counter, latest=True)
         return {key: int(cells[0].value) for key, cells in rows.items()}
 
     def _holds_inherited(self, row_key: bytes, tf: datetime) -> bool:
@@ -285,11 +285,11 @@ class ForkMixin(ABC):
         return self._own_rows([row_key], column, end_time).get(row_key, [])
 
     def _own_rows(
-        self, row_keys: list[bytes], column, end_time=None
+        self, row_keys: list[bytes], column, end_time=None, latest: bool = False
     ) -> dict[bytes, list[Cell]]:
         """This table's own cells of `column` in each of `row_keys`, never merged."""
         return super()._read_byte_rows(
-            row_keys=row_keys, columns=column, end_time=end_time
+            row_keys=row_keys, columns=column, end_time=end_time, latest=latest
         )
 
     def _source_end(
