@@ -4,11 +4,14 @@
 import numpy as np
 import pytest
 
+from kvdbclient import attributes
 from kvdbclient.exceptions import ForkTableError
 from kvdbclient.fork.marker import Hop
 from kvdbclient.serializers import serialize_uint64
 
 from helpers import NODE
+from helpers import T1
+from helpers import T2
 from helpers import T3
 from helpers import TF1
 from helpers import create_fork
@@ -64,6 +67,27 @@ def test_a_chunk_seeds_above_its_unsharded_row_and_every_shard(source, fork):
     roots = fork.create_node_ids(CHUNK, 3, root_chunk=True) ^ CHUNK
     unsharded = fork.create_node_ids(CHUNK, 1) ^ CHUNK
     assert roots.min() > highest and unsharded.min() > highest
+
+
+def test_a_seed_reads_one_cell_of_each_source_counter_row(source, fork, monkeypatch):
+    key, counter = serialize_uint64(CHUNK, counter=True), attributes.Concurrency.Counter
+    versions = ((1, T1), (2, T2), (3, T3))
+    source.write(
+        [source.mutate_row(key, {counter: counter.basetype(v)}, t) for v, t in versions]
+    )
+    assert len(source._read_byte_rows(row_keys=[key], columns=counter)[key]) == 3
+    upstream, reads = fork._source, []
+    plain_read = upstream._read
+
+    def recorded(**query):
+        reads.append(plain_read(**query))
+        return reads[-1]
+
+    monkeypatch.setattr(upstream, "_read", recorded)
+    assert (fork.create_node_ids(CHUNK, 1) ^ CHUNK).tolist() == [4]
+    assert [
+        len(c) for rows in reads for row in rows.values() for c in row.values()
+    ] == [1]
 
 
 def test_a_fork_of_a_fork_seeds_above_every_upstream_table(source, fork, second):

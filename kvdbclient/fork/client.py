@@ -94,6 +94,11 @@ class ForkMixin(ABC):
     def _upstream_client(self, table_id: str) -> "ForkMixin":
         """A client of this backend for `table_id`, sharing this client's connection."""
 
+    @abstractmethod
+    def _newest_cells(self, row_keys: list[bytes], column) -> dict[bytes, Cell]:
+        """Each row's newest cell of `column` in this table alone, by row key; a row with
+        none is absent, however many older versions garbage collection still keeps."""
+
     def _refuse_writes(self) -> None:
         """Makes this client refuse every write, as a table above a fork must."""
         handle = getattr(self, self.DATA_HANDLE)
@@ -213,10 +218,10 @@ class ForkMixin(ABC):
         self._seeded.add(key)
 
     def _own_counters(self, space: IdSpace) -> dict[bytes, int]:
-        """This table's own counters in `space`, uncapped: a counter keeps one version."""
+        """This table's own counters in `space`, uncapped, each read as its newest cell."""
         keys = [key for key, _ in space.rows]
-        rows = self._own_rows(keys, attributes.Concurrency.Counter)
-        return {key: int(cells[0].value) for key, cells in rows.items() if cells}
+        cells = self._newest_cells(keys, attributes.Concurrency.Counter)
+        return {key: int(cell.value) for key, cell in cells.items()}
 
     def _holds_inherited(self, row_key: bytes, tf: datetime) -> bool:
         """Whether an op begun here by `tf` holds `row_key`'s indefinite lock here.
