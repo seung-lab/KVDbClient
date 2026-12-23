@@ -2,6 +2,7 @@
 # pylint: disable=logging-fstring-interpolation, too-many-arguments
 
 import atexit
+import importlib
 import threading
 import typing
 import logging
@@ -117,6 +118,37 @@ def _close_quietly(data_client) -> None:
         pass
 
 
+#: The data clients of this process's clients not yet collected.
+_open_data_clients = weakref.WeakSet()
+
+
+def _end_channel_refreshes() -> None:
+    """Ends the channel refresh of every data client a client of this process still holds.
+
+    The clients stay open: a thread may outlive the main one and still use its client, and
+    a forked child runs this on its parent's clients, whose close would wait for a refresh
+    the child has no thread of. `Client._finalizer` closes them, once every thread ended.
+    """
+    for data_client in list(_open_data_clients):
+        data_client._is_closed.set()
+
+
+def _end_channel_refreshes_at_shutdown() -> None:
+    """Has the interpreter end channel refreshes before it joins thread-pool threads.
+
+    A data client's refresh waits 35 to 45 minutes in a pool thread for the client to
+    close, and `atexit` runs only after pool threads are joined. Threading's shutdown
+    hooks run before, the last registered first, so the pool's own hook, which joins, is
+    registered first by importing its module.
+    """
+    importlib.import_module("concurrent.futures.thread")
+    register = getattr(threading, "_register_atexit", atexit.register)
+    register(_end_channel_refreshes)
+
+
+_end_channel_refreshes_at_shutdown()
+
+
 def _read_natively(table, *asked) -> typing.Optional[dict]:
     """
     The rows `rows.read` gives for `asked`, or None while the compiled decoder is
@@ -216,7 +248,7 @@ class Client(ClientWithIDGen, OperationLogger):
             max_row_key_count=config.MAX_ROW_KEY_COUNT,
         )
         self._finalizer = weakref.finalize(self, _close_quietly, self._data_client)
-        atexit.register(self._finalizer)
+        _open_data_clients.add(self._data_client)
 
     def close(self):
         self._finalizer()

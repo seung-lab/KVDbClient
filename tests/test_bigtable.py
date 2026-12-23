@@ -1,4 +1,10 @@
 # pylint: disable=missing-docstring
+import atexit
+import os
+import subprocess
+import sys
+import threading
+import uuid
 from datetime import datetime
 from datetime import timedelta
 
@@ -126,3 +132,79 @@ def test_a_family_with_both_limits_collects_by_both(client_no_table):
 def test_close_survives_a_data_client_that_fails_to_close(client, monkeypatch):
     monkeypatch.setattr(client._data_client, "close", raise_backend_error)
     client.close()
+
+
+#: Builds a client, then leaves a pool thread of its data client waiting a minute on the
+#: client's close, as the library's channel refresh waits when no emulator is set.
+WAITS_ON_CLOSE = """
+import multiprocessing, sys, threading, time
+from google.auth.credentials import AnonymousCredentials
+from kvdbclient import get_client_class, get_config_class
+
+config = get_config_class("bigtable")(
+    PROJECT=sys.argv[1],
+    INSTANCE=sys.argv[2],
+    ADMIN=True,
+    READ_ONLY=False,
+    CREDENTIALS=AnonymousCredentials(),
+)
+client = get_client_class("bigtable")(table_id=sys.argv[3], config=config)
+data_client = client._data_client
+data_client._channel_refresh_task = data_client._executor.submit(
+    data_client._is_closed.wait, 60
+)
+"""
+#: Then has a thread read once the main one has returned.
+READS_AFTER_MAIN = """
+client.create_table(meta={}, version="1")
+
+def read():
+    threading.main_thread().join()
+    time.sleep(0.2)
+    print(client.read_table_version())
+
+threading.Thread(target=read).start()
+"""
+#: Then times a forked child that does nothing.
+FORKS = """
+child = multiprocessing.get_context("fork").Process(target=int)
+began = time.monotonic()
+child.start()
+child.join()
+print(time.monotonic() - began)
+"""
+
+
+def _ran(backend, script: str) -> str:
+    """What `script` prints in a process of its own, which must end within 20 s."""
+    paths = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    command = [sys.executable, "-c", script, backend.config.PROJECT]
+    command += [backend.config.INSTANCE, f"t_{uuid.uuid4().hex[:12]}"]
+    ended = subprocess.run(
+        command, env=paths, timeout=20, check=True, capture_output=True, text=True
+    )
+    return ended.stdout.strip()
+
+
+def test_a_process_ends_though_a_data_client_thread_waits_on_its_close(backend):
+    assert _ran(backend, WAITS_ON_CLOSE) == ""
+
+
+def test_a_thread_that_outlives_the_main_one_keeps_its_client(backend):
+    assert _ran(backend, WAITS_ON_CLOSE + READS_AFTER_MAIN) == "1"
+
+
+def test_a_forked_child_does_not_wait_for_its_parent_s_clients(backend):
+    assert float(_ran(backend, WAITS_ON_CLOSE + FORKS)) < 1
+
+
+def test_without_the_threading_hook_atexit_ends_the_refreshes(client, monkeypatch):
+    registered = []
+    monkeypatch.delattr(threading, "_register_atexit")
+    monkeypatch.setattr(atexit, "register", registered.append)
+    bigtable_client._end_channel_refreshes_at_shutdown()
+    [end_refreshes] = registered
+    assert not client._data_client._is_closed.is_set()
+    end_refreshes()
+    assert client._data_client._is_closed.is_set()
+    client.create_operation_id()
