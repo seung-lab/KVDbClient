@@ -37,7 +37,7 @@ from ..utils import get_compatible_time_range
 
 
 class HBaseMutation:
-    """Pending row mutation for HBase, parallel to bigtable.row.DirectRow."""
+    """Pending row mutation for HBase, parallel to Bigtable's `RowMutationEntry`."""
 
     __slots__ = ("row_key", "cells")
 
