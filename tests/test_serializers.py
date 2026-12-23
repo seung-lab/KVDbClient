@@ -13,9 +13,11 @@ from kvdbclient.serializers import (
     UInt64String,
     deserialize_key,
     deserialize_uint64,
+    node_ids_from_row_keys,
     pad_node_id,
     serialize_key,
     serialize_uint64,
+    serialize_uint64_batch,
     serialize_uint64s_to_regex,
 )
 
@@ -72,6 +74,13 @@ class TestSerializeUint64:
     def test_a_key_roundtrips(self, fake_edges):
         key = serialize_uint64(np.uint64(42), fake_edges=fake_edges)
         assert deserialize_uint64(key, fake_edges=fake_edges) == np.uint64(42)
+
+
+def test_node_row_keys_give_back_their_ids_and_no_other_key_gives_one():
+    ids = [0, 42, 2**56 + 7, 2**64 - 1]
+    keys = serialize_uint64_batch(ids) + serialize_uint64_batch(ids, fake_edges=True)
+    others = [serialize_uint64(np.uint64(42), counter=True), b"meta", b"ioperations"]
+    assert node_ids_from_row_keys(keys + others) == ids + ids
 
 
 def test_several_ids_join_into_one_regex():

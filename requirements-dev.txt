@@ -4,6 +4,7 @@ pyopenssl
 jupyter
 pytest
 pytest-cov
+hypothesis
 greenlet
 build
 twine

@@ -57,7 +57,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pytest-cov
+          pip install pytest pytest-cov hypothesis
           CFLAGS="-Wall -Wextra -Werror" pip install -e ".[overlap]" "google-cloud-bigtable${{ matrix.bigtable }}"
 
       - name: Run tests with coverage
