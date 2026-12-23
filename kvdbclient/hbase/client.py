@@ -24,8 +24,10 @@ from ..base import (
     LegacyRow,
     LegacyRows,
     OperationLogger,
+    WholeRow,
     column_view,
     deserialize_cells,
+    key_batches,
     log_lock_holders,
 )
 from .. import attributes
@@ -337,15 +339,15 @@ class Client(ClientWithIDGen, OperationLogger):
         user_id=None,
         latest: bool = False,
         value_from=None,
+        whole: bool = False,
+        versions: typing.Optional[int] = None,
     ):
         single_column = isinstance(columns, attributes._Attribute)
         col_specs = hbase_utils.build_column_specs(columns)
 
         if row_keys is not None:
-            row_keys = list(row_keys)
             rows = {}
-            for i in range(0, len(row_keys), self._max_row_key_count):
-                batch = row_keys[i : i + self._max_row_key_count]
+            for batch in key_batches(list(row_keys), self._max_row_key_count):
                 rows.update(
                     self._fetch_rows_by_keys(
                         batch,
@@ -375,10 +377,10 @@ class Client(ClientWithIDGen, OperationLogger):
         for row_key in list(rows):
             column_dict = rows[row_key]
             by_column = {columns: column_dict} if single_column else column_dict
-            if latest:
+            if latest or versions is not None:
                 # HBase returns each column's cells newest first.
                 for cells in by_column.values():
-                    del cells[1:]
+                    del cells[1 if latest else versions :]
             if value_from is not None:
                 # Bigtable's value range, applied as cells arrive: raw bytes compared.
                 for cells in by_column.values():
@@ -386,7 +388,10 @@ class Client(ClientWithIDGen, OperationLogger):
                 if not any(by_column.values()):
                     del rows[row_key]
                     continue
-            deserialize_cells(by_column)
+            if whole:
+                rows[row_key] = WholeRow(by_column, versions)
+            else:
+                deserialize_cells(by_column)
         return rows
 
     def _read_byte_row(

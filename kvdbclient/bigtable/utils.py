@@ -22,6 +22,7 @@ from google.cloud.bigtable.data.row_filters import ColumnQualifierRegexFilter
 
 from .. import attributes
 from ..base import Cell as BaseCell
+from ..utils import from_micros
 from ..utils import get_compatible_time_range, get_compatible_time_stamp
 
 
@@ -66,7 +67,7 @@ def row_to_column_dict(row) -> Dict[attributes._Attribute, list]:
     column_dict: Dict[attributes._Attribute, list] = {}
     for cell in row.cells:
         attr = attributes.from_key(cell.family, cell.qualifier)
-        ts = datetime.fromtimestamp(cell.timestamp_micros / 1_000_000, tz=timezone.utc)
+        ts = from_micros(cell.timestamp_micros)
         column_dict.setdefault(attr, []).append(
             BaseCell(value=cell.value, timestamp=ts)
         )
@@ -122,10 +123,12 @@ def get_time_range_and_column_filter(
     user_id: Optional[str] = None,
     latest: bool = False,
     value_from: Optional[bytes] = None,
+    versions: Optional[int] = None,
 ) -> RowFilter:
     """Keeps the columns' cells in the time range; with `latest`, each column's newest
-    of them alone, the limit following the time range so it counts only cells inside it;
-    with `value_from`, only cells whose raw value is at least those bytes.
+    of them alone, with `versions` its newest so many, the limit following the time range
+    so it counts only cells inside it; with `value_from`, only cells whose raw value is at
+    least those bytes.
     """
     time_filter = _get_time_range_filter(
         start_time=start_time, end_time=end_time, end_inclusive=end_inclusive
@@ -138,8 +141,8 @@ def get_time_range_and_column_filter(
             )
         column_filter = _get_column_filter(columns)
         filters = [column_filter, time_filter]
-    if latest:
-        filters.append(CellsColumnLimitFilter(1))
+    if latest or versions is not None:
+        filters.append(CellsColumnLimitFilter(1 if latest else versions))
     if value_from is not None:
         filters.append(ValueRangeFilter(start_value=value_from, inclusive_start=True))
     if user_id is not None:

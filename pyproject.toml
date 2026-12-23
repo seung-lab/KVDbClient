@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "setuptools_scm>=8"]
+requires = ["setuptools>=74.1", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,13 +10,22 @@ dependencies = [
     "numpy",
     "zstandard>=0.23.0",
     "pytz",
-    "google-cloud-bigtable>=2.26.0",
+    "google-cloud-bigtable>=2.52.0",
     "requests>=2.25.0",
     "tenacity",
 ]
 
 [project.optional-dependencies]
 extensions = ["tensorstore"]
+# `kvdbclient.overlap`: without it functions run beside each other run in turn.
+overlap = ["greenlet"]
+
+# The compiled row decoder; a build that cannot compile it installs without it,
+# and the client then reads through the Bigtable library alone.
+[[tool.setuptools.ext-modules]]
+name = "kvdbclient._rowdecode"
+sources = ["kvdbclient/_rowdecode.c"]
+optional = true
 
 [tool.setuptools.packages.find]
 include = ["kvdbclient*", "kvdbclient_testing*"]
