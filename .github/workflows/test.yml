@@ -117,10 +117,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-      - name: Tag and push
-        run: |
-          git tag "v${{ needs.version.outputs.version }}"
-          git push origin "v${{ needs.version.outputs.version }}"
+      - name: Tag
+        run: git tag "v${{ needs.version.outputs.version }}"
       - name: Build
         run: |
           pip install build auditwheel patchelf
@@ -129,4 +127,7 @@ jobs:
           # `auditwheel` tags it by the glibc it needs, and fails if it holds no decoder.
           auditwheel repair --wheel-dir dist dist/*-linux_x86_64.whl
           rm dist/*-linux_x86_64.whl
+      # After the build, so one that fails leaves no tag behind.
+      - name: Push the tag
+        run: git push origin "v${{ needs.version.outputs.version }}"
       - uses: pypa/gh-action-pypi-publish@release/v1
