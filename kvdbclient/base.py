@@ -696,14 +696,18 @@ class SimpleClient(ABC):
         attr_keys: bool = True,
         latest: bool = False,
         value_from: typing.Optional[bytes] = None,
+        keep: bool = True,
         whole: bool = False,
         versions: typing.Optional[int] = None,
     ):
         """
-        Storage's rows asked. With `whole`, each row is one object, whose `cut` answers any
-        read of its cells, as `WholeRow.cut` does; with `versions` beside it, each column's
-        newest so many cells alone, and the cut tells when that is too few.
+        Storage's rows asked. `keep` is a caching stand-in's: with False it reads the rows
+        it does not keep without keeping them. A client with no cache ignores it. With
+        `whole`, each row is one object, whose `cut` answers any read of its cells, as
+        `WholeRow.cut` does; with `versions` beside it, each column's newest so many cells
+        alone, and the cut tells when that is too few.
         """
+        del keep
         row_keys = None
         if node_ids is not None:
             node_ids = _as_ids(node_ids)
@@ -751,12 +755,15 @@ class SimpleClient(ABC):
         columns: dict[attributes._Attribute, int],
         end_time=None,
         end_time_inclusive: bool = False,
+        keep: bool = True,
     ) -> NewestCells:
         """
         The newest cell before `end_time`, or until it with `end_time_inclusive`, of each of
         `columns`, columns of node ids alone, by the number each is given, of each of
-        `node_ids`, asked in any order and given as often as asked.
+        `node_ids`, asked in any order and given as often as asked. `keep` is a caching
+        stand-in's, as `read_nodes`' is.
         """
+        del keep
         node_ids = _as_ids(node_ids)
         rows = self.read_nodes(
             node_ids=np.unique(node_ids),

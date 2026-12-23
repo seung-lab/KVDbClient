@@ -233,6 +233,19 @@ def serialize_uint64_batch(
     return [form % int(node_id) for node_id in node_ids]
 
 
+def node_ids_from_row_keys(row_keys: Iterable[bytes]) -> list[int]:
+    """The node ids of those `row_keys` that name a node row, plain or fake-edge.
+
+    The inverse of `serialize_uint64_batch`; a counter, meta or other key names none.
+    """
+    ids = []
+    for key in row_keys:
+        digits = key[1:] if key[:1] == b"f" else key
+        if len(digits) == 20 and digits.isdigit():
+            ids.append(int(digits))
+    return ids
+
+
 def serialize_uint64s_to_regex(node_ids: Iterable[np.uint64]) -> bytes:
     """Serializes an id to be ingested by a bigtable table row
 

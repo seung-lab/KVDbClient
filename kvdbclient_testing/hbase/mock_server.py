@@ -67,13 +67,11 @@ def _now_ms() -> int:
 
 
 def _insert_cell(cell_list: list[tuple[bytes, int]], value: bytes, ts_ms: int):
-    """Insert (value, ts_ms) keeping descending ts order."""
-    entry = (value, ts_ms)
-    for i, (_, t) in enumerate(cell_list):
-        if ts_ms >= t:
-            cell_list.insert(i, entry)
-            return
-    cell_list.append(entry)
+    """Insert (value, ts_ms) keeping descending ts order, in place of a cell of that
+    very time: of two writes of one version HBase returns the last alone."""
+    newer = [cell for cell in cell_list if cell[1] > ts_ms]
+    older = [cell for cell in cell_list if cell[1] < ts_ms]
+    cell_list[:] = [*newer, (value, ts_ms), *older]
 
 
 class _RestCell(NamedTuple):

@@ -35,6 +35,17 @@ def test_a_written_value_reads_back(client, column, value):
     np.testing.assert_equal(client.read_node(NODE, properties=column)[0].value, value)
 
 
+def test_of_two_writes_of_one_cell_at_one_time_the_last_is_read(client):
+    """Storage keeps no two cells of a column at one time, which the read cache rests
+    on to tell which cells a row lacks."""
+    when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    node = np.uint64(275)
+    for child in (1, 2):
+        write_node(client, node, {CHILD: node_ids(child)}, when)
+    [cell] = client.read_node(node, properties=CHILD)
+    assert cell.value.tolist() == [2] and cell.timestamp == when
+
+
 class TestWrite:
     def test_one_write_holds_many_rows(self, client):
         ids = write_nodes(client, range(200, 205))
