@@ -41,9 +41,10 @@ from ..base import log_lock_holders
 from .. import attributes
 from .. import exceptions
 from ..serializers import serialize_uint64
-from ..utils import get_valid_timestamp
 
 CHECK_AND_MUTATE_TIMEOUT_S = 30.0
+#: A `SetCell` timestamp that has the server stamp the cell from its own clock.
+SERVER_TIME_MICROS = -1
 
 
 def _datetime_to_micros(dt: datetime) -> int:
@@ -52,7 +53,10 @@ def _datetime_to_micros(dt: datetime) -> int:
 
 
 def _set_cell(column: attributes._Attribute, value, timestamp_micros) -> SetCell:
-    """SetCell of `value` in `column`, at `timestamp_micros`, or server time for None."""
+    """SetCell of `value` in `column`, at `timestamp_micros`.
+
+    None stamps it from this process's clock, `SERVER_TIME_MICROS` from the server's.
+    """
     return SetCell(
         family=column.family_id,
         qualifier=column.key,
@@ -64,10 +68,8 @@ def _set_cell(column: attributes._Attribute, value, timestamp_micros) -> SetCell
 def _set_lock_mutation(
     lock_column: attributes._Attribute, operation_id: np.uint64
 ) -> SetCell:
-    """SetCell of `operation_id` in `lock_column`, stamped now to the millisecond."""
-    return _set_cell(
-        lock_column, operation_id, _datetime_to_micros(get_valid_timestamp(None))
-    )
+    """SetCell of `operation_id` in `lock_column`, stamped by the server's clock."""
+    return _set_cell(lock_column, operation_id, SERVER_TIME_MICROS)
 
 
 def _delete_range(

@@ -14,6 +14,7 @@ from google.cloud.bigtable.data.row_filters import RowFilterChain
 from google.cloud.bigtable.data.row_filters import RowFilterUnion
 from google.cloud.bigtable.data.row_filters import ValueRangeFilter
 from google.cloud.bigtable.data.row_filters import CellsRowLimitFilter
+from google.cloud.bigtable.data.row_filters import CellsColumnLimitFilter
 from google.cloud.bigtable.data.row_filters import ColumnRangeFilter
 from google.cloud.bigtable.data.row_filters import TimestampRangeFilter
 from google.cloud.bigtable.data.row_filters import ConditionalRowFilter
@@ -43,6 +44,15 @@ def _exact_value_filter(value: bytes) -> ValueRangeFilter:
         inclusive_start=True,
         inclusive_end=True,
     )
+
+
+def _holding(column: attributes._Attribute, value) -> list[RowFilter]:
+    """Filters keeping `column`'s cells that hold exactly `value`: the column's, then
+    the value's, so a filter chained between them sees the column's cells alone."""
+    return [
+        _exact_column_filter(column),
+        _exact_value_filter(column.serialize(value)),
+    ]
 
 
 def row_to_column_dict(row) -> Dict[attributes._Attribute, list]:
@@ -131,11 +141,10 @@ def _unexpired(lock_expiry: timedelta) -> TimestampRangeFilter:
 
 
 def _held_by(lock_column, operation_id: np.uint64) -> list[RowFilter]:
-    """Filters keeping `lock_column`'s cell only while it holds `operation_id`."""
-    return [
-        _exact_column_filter(lock_column),
-        _exact_value_filter(lock_column.serialize(operation_id)),
-    ]
+    """Filters keeping `lock_column`'s newest cell only while it holds `operation_id`: an
+    older one is of a holder whose lock expired and another operation took."""
+    in_column, holding = _holding(lock_column, operation_id)
+    return [in_column, CellsColumnLimitFilter(1), holding]
 
 
 def _new_parent_filter() -> ColumnRangeFilter:
