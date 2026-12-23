@@ -63,6 +63,10 @@ _ROWS_OFF = threading.Lock()
 CHECK_AND_MUTATE_TIMEOUT_S = 30.0
 #: A `SetCell` timestamp that has the server stamp the cell from its own clock.
 SERVER_TIME_MICROS = -1
+#: Where a data client sends its calls: where the library would send them. Told so, the
+#: library starts no writer of its own metrics to Cloud Monitoring, which holds a thread
+#: and slows every call.
+ENDPOINT = "bigtable.googleapis.com"
 
 
 def _datetime_to_micros(dt: datetime) -> int:
@@ -221,7 +225,9 @@ class Client(ClientWithIDGen, OperationLogger):
         self.__admin_table = None
 
         # Data client (new — all read/write/lock operations)
-        self._data_client = BigtableDataClient(**_client_kwargs(config))
+        self._data_client = BigtableDataClient(
+            **_client_kwargs(config, client_options={"api_endpoint": ENDPOINT})
+        )
         self._table = self._data_client.get_table(
             config.INSTANCE,
             table_id,

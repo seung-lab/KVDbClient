@@ -13,6 +13,8 @@ import pytest
 from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
+from google.cloud.bigtable.data import BigtableDataClient
+from google.oauth2.credentials import Credentials
 
 from kvdbclient import attributes
 from kvdbclient.base import ColumnFamilyConfig
@@ -127,6 +129,20 @@ def test_a_family_with_both_limits_collects_by_both(client_no_table):
     rule = client_no_table._admin_table.list_column_families()["5"].gc_rule
     expected = [MaxVersionsGCRule(1), MaxAgeGCRule(timedelta(days=1))]
     assert rule == GCRuleIntersection(expected)
+
+
+def test_no_client_writes_the_library_s_metrics(backend, monkeypatch):
+    """Away from an emulator, where the library starts their writer by itself."""
+    monkeypatch.delenv("BIGTABLE_EMULATOR_HOST")
+    monkeypatch.setattr(
+        BigtableDataClient, "_start_background_channel_refresh", lambda _self: None
+    )
+    real = backend._replace(
+        config=backend.config._replace(CREDENTIALS=Credentials("token"))
+    )
+    client = real.client(create_table=False)
+    assert client._data_client._metrics.handlers == []
+    client.close()
 
 
 def test_close_survives_a_data_client_that_fails_to_close(client, monkeypatch):
