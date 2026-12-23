@@ -18,7 +18,8 @@ _bigtableconfig_defaults = (
     False,
     True,
     None,
-    10000,
+    # The most keys one request carries; a keyed read of more goes out as several.
+    500,
 )
 BigTableConfig = namedtuple(
     "BigTableConfig", _bigtableconfig_fields, defaults=_bigtableconfig_defaults

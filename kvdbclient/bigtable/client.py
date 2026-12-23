@@ -2,6 +2,7 @@
 # pylint: disable=logging-fstring-interpolation, too-many-arguments
 
 import atexit
+import threading
 import typing
 import logging
 import weakref
@@ -19,6 +20,7 @@ from google.cloud.bigtable.data.mutations import DeleteAllFromRow
 from google.cloud.bigtable.data.mutations import RowMutationEntry
 from google.cloud.bigtable.data.read_modify_write_rules import IncrementRule
 from google.cloud.bigtable.data.exceptions import MutationsExceptionGroup
+from google.cloud.bigtable.data.exceptions import ShardedReadRowsExceptionGroup
 from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
@@ -35,14 +37,27 @@ from ..base import ColumnFamilyConfig
 from ..base import LegacyRow
 from ..base import LegacyRows
 from ..base import OperationLogger
+from ..base import WholeRow
+from ..base import _rowdecode
 from ..base import column_view
 from ..base import deserialize_cells
+from ..base import key_batches
 from ..base import log_lock_holders
 from .. import attributes
 from .. import basetypes
 from .. import exceptions
 from ..serializers import deserialize_uint64
 from ..serializers import serialize_uint64
+
+_LOG = logging.getLogger(__name__)
+try:
+    from . import rows as _rows
+except ImportError as _lacking:  # no compiled decoder, or a library without its helpers
+    _rows = None
+    if _rowdecode is not None:
+        _LOG.warning("reads go by the library's path: %r", _lacking)
+#: Held while a read failing on a helper of the library's turns the decoder off.
+_ROWS_OFF = threading.Lock()
 
 CHECK_AND_MUTATE_TIMEOUT_S = 30.0
 #: A `SetCell` timestamp that has the server stamp the cell from its own clock.
@@ -100,6 +115,33 @@ def _close_quietly(data_client) -> None:
         data_client.close()
     except Exception:
         pass
+
+
+def _read_natively(table, *asked) -> typing.Optional[dict]:
+    """
+    The rows `rows.read` gives for `asked`, or None while the compiled decoder is
+    off. Any such read failing with an AttributeError or TypeError from a helper of
+    the library's or `rows.py`, its retries included, turns it off for the process,
+    logged once, and gives None, so that read takes the library's path.
+    """
+    global _rows  # pylint: disable=global-statement
+    native = _rows
+    if native is None:
+        return None
+    try:
+        return native.read(table, *asked)
+    except (AttributeError, TypeError) as error:
+        if not native.broke(error):
+            raise
+        with _ROWS_OFF:
+            if _rows is native:
+                _rows = None
+                _LOG.warning(
+                    "reads leave the compiled decoder for the library's path: %r",
+                    error,
+                    exc_info=error,
+                )
+        return None
 
 
 def _row_range(start_key: bytes, end_key: bytes, end_inclusive: bool) -> RowRange:
@@ -407,6 +449,8 @@ class Client(ClientWithIDGen, OperationLogger):
         user_id=None,
         latest: bool = False,
         value_from=None,
+        whole: bool = False,
+        versions: typing.Optional[int] = None,
     ):
         row_ranges = None
         if row_keys is not None:
@@ -427,18 +471,23 @@ class Client(ClientWithIDGen, OperationLogger):
             user_id=user_id,
             latest=latest,
             value_from=value_from,
+            versions=versions,
         )
 
         rows = self._read(
             row_keys=row_keys,
             row_ranges=row_ranges,
             row_filter=filter_,
+            whole=whole,
+            versions=versions,
         )
 
-        for row_key, column_dict in rows.items():
-            deserialize_cells(column_dict)
-            rows[row_key] = column_view(column_dict, columns)
-        return rows
+        if whole:
+            return rows
+        return {
+            row_key: column_view(row.cut(None, None, None, False), columns)
+            for row_key, row in rows.items()
+        }
 
     def _read_byte_row(
         self,
@@ -468,26 +517,59 @@ class Client(ClientWithIDGen, OperationLogger):
         row_keys=None,
         row_ranges=None,
         row_filter: typing.Optional[RowFilter] = None,
+        whole: bool = False,
+        versions: typing.Optional[int] = None,
     ):
-        query = ReadRowsQuery(
-            row_keys=row_keys or [],
-            row_ranges=row_ranges or [],
-            row_filter=row_filter,
-        )
-        if not query.row_keys and not query.row_ranges:
+        """
+        The rows asked for, by key, ascending, as one request returns them, each to be
+        cut: the compiled decoder's while it is on, else `WholeRow`s by the library. No
+        request carries more keys than the configured `MAX_ROW_KEY_COUNT`. `versions` is
+        how many of each column's newest cells `row_filter` keeps, None for every one.
+        """
+        if not row_keys and not row_ranges:
             return {}
-        queries = [query]
-        if row_keys and len(row_keys) > self._max_row_key_count:
-            step = self._max_row_key_count
-            queries = [
-                ReadRowsQuery(row_keys=row_keys[i : i + step], row_filter=row_filter)
-                for i in range(0, len(row_keys), step)
-            ]
-        return {
-            row.row_key: utils.row_to_column_dict(row)
-            for chunk in queries
-            for row in self._table.read_rows(chunk)
-        }
+        rows = _read_natively(
+            self._table,
+            row_keys,
+            row_ranges,
+            row_filter,
+            self._max_row_key_count,
+            whole,
+            versions,
+        )
+        if rows is None:
+            rows = self._read_by_library(row_keys, row_ranges, row_filter, versions)
+        return rows
+
+    def _read_by_library(
+        self, row_keys, row_ranges, row_filter, versions=None
+    ) -> dict[bytes, WholeRow]:
+        """
+        `_read` without the compiled decoder: one request read by the calling thread,
+        several sent at once by the library, the first that failed failing the read with
+        its own error.
+        """
+        runs = key_batches(sorted(set(row_keys or ())), self._max_row_key_count)
+        queries = [
+            ReadRowsQuery(
+                row_keys=run, row_ranges=row_ranges or [], row_filter=row_filter
+            )
+            for run in runs or [[]]
+        ]
+        try:
+            if len(queries) == 1:
+                rows = self._table.read_rows(queries[0])
+            else:
+                rows = self._table.read_rows_sharded(queries)
+        except ShardedReadRowsExceptionGroup as failed:
+            error = failed.exceptions[0].__cause__
+        else:
+            return {
+                row.row_key: WholeRow(utils.row_to_column_dict(row), versions)
+                for row in rows
+            }
+        # Raised outside the handler, so the error keeps its own cause and context.
+        raise error
 
     def read_node_ids_holding(
         self,

@@ -21,13 +21,21 @@ on:
 
 jobs:
   test:
+    name: test (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.13", "3.14"]
+        include:
+          # On the oldest Bigtable library `pyproject.toml` asks for, and on the newest.
+          - python-version: "3.13"
+            bigtable: "==2.52.0"
+          - python-version: "3.14"
+            bigtable: ""
 
     env:
       BIGTABLE_EMULATOR_HOST: localhost:8086
+      # The compiled decoder's tests fail, not skip, when it is not built.
+      KVDBCLIENT_REQUIRE_NATIVE: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +58,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pytest pytest-cov
-          pip install -e .
+          CFLAGS="-Wall -Wextra -Werror" pip install -e ".[overlap]" "google-cloud-bigtable${{ matrix.bigtable }}"
 
       - name: Run tests with coverage
         run: pytest --cov=kvdbclient --cov-report=xml tests/
@@ -115,6 +123,10 @@ jobs:
           git push origin "v${{ needs.version.outputs.version }}"
       - name: Build
         run: |
-          pip install build
+          pip install build auditwheel patchelf
           python -m build
+          # PyPI refuses a wheel tagged `linux_x86_64`, as a compiled one is built.
+          # `auditwheel` tags it by the glibc it needs, and fails if it holds no decoder.
+          auditwheel repair --wheel-dir dist dist/*-linux_x86_64.whl
+          rm dist/*-linux_x86_64.whl
       - uses: pypa/gh-action-pypi-publish@release/v1

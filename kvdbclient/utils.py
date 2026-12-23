@@ -39,6 +39,25 @@ def get_compatible_time_stamp(
     return time_stamp - micro_s_gap
 
 
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+
+
+def to_micros(moment: datetime.datetime | None) -> int | None:
+    """`moment` in microseconds since the epoch, a naive one read as UTC, as storage's
+    time filter reads it; None stays None."""
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return (moment - _EPOCH) // _MICROSECOND
+
+
+def from_micros(micros: int) -> datetime.datetime:
+    """The UTC time `micros` microseconds after the epoch."""
+    return datetime.datetime.fromtimestamp(micros / 1_000_000, tz=datetime.timezone.utc)
+
+
 class TimeRange(NamedTuple):
     """A read's time bounds, each rounded to the millisecond, or None where open."""
 

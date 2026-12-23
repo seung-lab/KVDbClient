@@ -1,4 +1,4 @@
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 import json
 import pickle
 
@@ -10,12 +10,45 @@ import zstandard as zstd
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
+class Layout(NamedTuple):
+    """
+    How a column's values lie in a buffer holding many: `over` lays one array over the
+    whole buffer, `stride` bytes a row, and a value is the rows it spans or, for `single`,
+    its one item.
+    """
+
+    over: Callable[[bytes], np.ndarray]
+    stride: int
+    single: bool = False
+
+
+class Reader(NamedTuple):
+    """
+    A column's `deserialize` in parts, for a caller reading many values from one buffer:
+    `read`, the object from a stored value, or from its content when the value is a zstd
+    frame; `frame`, the bytes such a frame opens with, None for a column storing none;
+    `layout`, None for a column whose values are no plain array.
+    """
+
+    read: Callable[[bytes], Any]
+    frame: bytes | None = None
+    layout: Layout | None = None
+
+
 class _Serializer:
-    def __init__(self, serializer, deserializer, basetype=Any, compression_level=None):
+    def __init__(
+        self,
+        serializer,
+        deserializer,
+        basetype=Any,
+        compression_level=None,
+        layout: Layout | None = None,
+    ):
         self._serializer = serializer
         self._deserializer = deserializer
         self._basetype = basetype
         self._compression_level = compression_level
+        self._layout = layout
 
     def serialize(self, obj):
         content = self._serializer(obj)
@@ -24,9 +57,21 @@ class _Serializer:
         return content
 
     def deserialize(self, obj):
-        if self._compression_level and obj[:4] == _ZSTD_MAGIC:
+        if self._packed(obj):
             obj = zstd.ZstdDecompressor().decompressobj().decompress(obj)
         return self._deserializer(obj)
+
+    def _packed(self, obj) -> bool:
+        """Whether `obj`, a stored value, is a frame this serializer compressed."""
+        return bool(self._compression_level) and obj[:4] == _ZSTD_MAGIC
+
+    def reader(self) -> Reader:
+        """`deserialize` in parts; whole, as `read`, for a class with a `deserialize` of
+        its own."""
+        if type(self).deserialize is not _Serializer.deserialize:
+            return Reader(self.deserialize)
+        frame = _ZSTD_MAGIC if self._compression_level else None
+        return Reader(self._deserializer, frame, self._layout)
 
     @property
     def basetype(self):
@@ -43,16 +88,29 @@ class NumPyArray(_Serializer):
             return data.reshape(data.shape, order=order)
         return data
 
+    @staticmethod
+    def _layout_of(read, dtype, shape, order) -> Layout | None:
+        """The layout of a flat array, or of rows of a fixed width; None for any other."""
+        if order not in (None, "C"):
+            return None
+        if shape is None:
+            return Layout(read, dtype.itemsize)
+        if len(shape) == 2 and shape[0] == -1:
+            return Layout(read, dtype.itemsize * shape[1])
+        return None
+
     def __init__(self, dtype, shape=None, order=None, compression_level=None):
+        def deserialize(val):
+            return NumPyArray._deserialize(val, dtype, shape=shape, order=order)
+
         super().__init__(
             serializer=lambda x: np.asarray(x)
             .view(x.dtype.newbyteorder(dtype.byteorder))
             .tobytes(),
-            deserializer=lambda x: NumPyArray._deserialize(
-                x, dtype, shape=shape, order=order
-            ),
+            deserializer=deserialize,
             basetype=dtype.type,
             compression_level=compression_level,
+            layout=self._layout_of(deserialize, dtype, shape, order),
         )
 
 
@@ -64,6 +122,9 @@ class NumPyValue(_Serializer):
             .tobytes(),
             deserializer=lambda x: np.frombuffer(x, dtype=dtype)[0],
             basetype=dtype.type,
+            layout=Layout(
+                lambda x: np.frombuffer(x, dtype=dtype), dtype.itemsize, single=True
+            ),
         )
 
 
@@ -163,11 +224,13 @@ def serialize_uint64_batch(
 ) -> list:
     """Batch-serialize node IDs to row keys.
 
-    Inlines pad_node_id + serialize_key into a single f-string per element
+    Inlines pad_node_id + serialize_key into a single format per element
     to avoid per-ID function call overhead at scale (100K+ IDs).
     """
-    prefix = "f" if fake_edges else ""
-    return [f"{prefix}{int(nid):020d}".encode("utf-8") for nid in node_ids]
+    form = b"f%020d" if fake_edges else b"%020d"
+    if isinstance(node_ids, np.ndarray):
+        node_ids = node_ids.tolist()
+    return [form % int(node_id) for node_id in node_ids]
 
 
 def serialize_uint64s_to_regex(node_ids: Iterable[np.uint64]) -> bytes:

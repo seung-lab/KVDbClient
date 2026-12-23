@@ -42,6 +42,13 @@ class HBaseMockData:
         self._scanner_counter = 0
 
 
+class _Server(ThreadingHTTPServer):
+    """Lets more callers wait to be taken than a test has threads: past the queue, of five
+    by default, a loaded machine resets their connections."""
+
+    request_queue_size = 128
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -105,6 +112,10 @@ def _make_handler_class(data: HBaseMockData):
     """Create a handler class bound to the given shared data."""
 
     class Handler(BaseHTTPRequestHandler):
+        # A connection stays open between requests, and an answer's body is not held back
+        # until its headers are acknowledged.
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format, *args):
             pass  # silence per-request logging
@@ -134,6 +145,9 @@ def _make_handler_class(data: HBaseMockData):
             for name, value in headers:
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(body)))
+            if code == 400:
+                # The request's own body was not read off the connection.
+                self.send_header("Connection", "close")
             self.end_headers()
             if body:
                 self.wfile.write(body)
@@ -461,7 +475,7 @@ def start_hbase_mock_server(host="127.0.0.1", port=0):
     """
     mock_data = HBaseMockData()
     handler_cls = _make_handler_class(mock_data)
-    server = ThreadingHTTPServer((host, port), handler_cls)
+    server = _Server((host, port), handler_cls)
     actual_port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -4,6 +4,7 @@ pyopenssl
 jupyter
 pytest
 pytest-cov
+greenlet
 build
 twine
 bump2version
