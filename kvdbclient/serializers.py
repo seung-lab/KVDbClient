@@ -207,11 +207,8 @@ def pad_node_id(node_id: np.uint64) -> str:
 
 
 def serialize_uint64(node_id: np.uint64, counter=False, fake_edges=False) -> bytes:
-    """Serializes an id to be ingested by a bigtable table row
-
-    :param node_id: int
-    :return: str
-    """
+    """The row key of node `node_id`, or, with `counter`, of that chunk's id counter, or,
+    with `fake_edges`, of the node's fake edges."""
     if counter:
         return serialize_key("i%s" % pad_node_id(node_id))  # type: ignore
     if fake_edges:
@@ -247,32 +244,20 @@ def node_ids_from_row_keys(row_keys: Iterable[bytes]) -> list[int]:
 
 
 def serialize_uint64s_to_regex(node_ids: Iterable[np.uint64]) -> bytes:
-    """Serializes an id to be ingested by a bigtable table row
-
-    :param node_id: int
-    :return: str
-    """
+    """A regular expression matching the row key of any of `node_ids`."""
     node_id_str = "".join(["%s|" % pad_node_id(node_id) for node_id in node_ids])[:-1]
     return serialize_key(node_id_str)  # type: ignore
 
 
 def deserialize_uint64(node_id: bytes, fake_edges=False) -> np.uint64:
-    """De-serializes a node id from a BigTable row
-
-    :param node_id: bytes
-    :return: np.uint64
-    """
+    """The node id that row key `node_id` names, with `fake_edges` a fake-edge row's."""
     if fake_edges:
         return np.uint64(node_id[1:].decode())  # type: ignore
     return np.uint64(node_id.decode())  # type: ignore
 
 
 def serialize_key(key: str) -> bytes:
-    """Serializes a key to be ingested by a bigtable table row
-
-    :param key: str
-    :return: bytes
-    """
+    """`key` as storage takes a row key."""
     return key.encode("utf-8")
 
 

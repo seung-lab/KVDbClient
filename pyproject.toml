@@ -4,6 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kvdbclient"
+description = "A unified interface for key-value database backends: Google Cloud BigTable and Apache HBase"
+readme = "README.md"
 dynamic = ["version"]
 requires-python = ">=3.13"
 dependencies = [
@@ -14,6 +16,9 @@ dependencies = [
     "requests>=2.25.0",
     "tenacity",
 ]
+
+[project.urls]
+Repository = "https://github.com/seung-lab/KVDbClient"
 
 [project.optional-dependencies]
 extensions = ["tensorstore"]

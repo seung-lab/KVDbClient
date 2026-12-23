@@ -505,7 +505,7 @@ class SimpleClient(ABC):
 
     @abstractmethod
     def lock_root_indefinitely(self, node_id, operation_id):
-        """Locks root node with operation_id to prevent race conditions."""
+        """Locks root node with operation_id until it is unlocked; it never expires."""
 
     def unlock_root(self, root_id: np.uint64, operation_id: np.uint64):
         """Unlocks root node that is locked with operation_id."""

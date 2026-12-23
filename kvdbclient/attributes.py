@@ -1,8 +1,5 @@
 # pylint: disable=invalid-name, missing-docstring, protected-access, raise-missing-from
 
-# TODO design to use these attributes across different clients
-# `family_id` is specific to bigtable
-
 from enum import Enum
 from typing import NamedTuple
 
