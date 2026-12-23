@@ -1,5 +1,6 @@
 # pylint: disable=missing-docstring
 import logging
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +15,11 @@ ROOT, OTHER_ROOT = np.uint64(100), np.uint64(200)
 ROOTS = [ROOT, OTHER_ROOT]
 OP, OTHER_OP = np.uint64(1), np.uint64(2)
 ROW, OTHER_ROW = b"chunk\x01\x02\x03", b"chunk_b"
+
+
+def year_2000(_timestamp=None) -> datetime:
+    """A worker's clock running far behind, in place of `get_valid_timestamp`."""
+    return datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 class TestRootLock:
@@ -206,6 +212,28 @@ class TestLockTimestamp:
         after = datetime.now(timezone.utc)
         assert before <= client.get_lock_timestamp(ROOT, OP) <= after
 
+    def test_is_the_server_s_clock_whatever_the_worker_s_reads(
+        self, client, monkeypatch
+    ):
+        before = datetime.now(timezone.utc) - timedelta(seconds=1)
+        with monkeypatch.context() as worker_clock:
+            # Both clocks a lock writer could stamp from: the client's, and the one
+            # the Bigtable library reads for a cell given no time.
+            for name, module in list(sys.modules.items()):
+                if name.startswith("kvdbclient") and hasattr(
+                    module, "get_valid_timestamp"
+                ):
+                    worker_clock.setattr(module, "get_valid_timestamp", year_2000)
+            worker_clock.setattr(
+                time, "time_ns", lambda: int(year_2000().timestamp() * 1e9)
+            )
+            client.lock_root(ROOT, OP)
+        assert before <= client.get_lock_timestamp(ROOT, OP)
+
+    def test_is_a_whole_millisecond(self, client):
+        client.lock_root(ROOT, OP)
+        assert client.get_lock_timestamp(ROOT, OP).microsecond % 1000 == 0
+
     def test_an_unheld_root_has_none(self, client):
         assert client.get_lock_timestamp(ROOT, OP) is None
 
@@ -238,6 +266,21 @@ class TestConsolidatedLockTimestamp:
 
 
 class TestLockExpiry:
+    @pytest.mark.parametrize(
+        "lock, renew, key",
+        [
+            ("lock_root", "renew_lock", ROOT),
+            ("lock_by_row_key", "renew_lock_by_row_key", ROW),
+        ],
+    )
+    def test_a_retaken_lock_refuses_its_old_holder_s_renew(
+        self, client_short_expiry, lock, renew, key
+    ):
+        getattr(client_short_expiry, lock)(key, OP)
+        time.sleep(1.5)
+        getattr(client_short_expiry, lock)(key, OTHER_OP)
+        assert getattr(client_short_expiry, renew)(key, OP) is False
+
     def test_an_expired_lock_frees_the_root(self, client_short_expiry):
         client_short_expiry.lock_root(ROOT, OP)
         time.sleep(1.5)

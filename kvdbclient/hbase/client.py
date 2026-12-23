@@ -32,7 +32,6 @@ from .. import attributes
 from .. import exceptions
 from ..serializers import serialize_uint64
 from ..utils import get_compatible_time_range
-from ..utils import get_valid_timestamp
 
 
 class HBaseMutation:
@@ -165,13 +164,12 @@ class Client(ClientWithIDGen, OperationLogger):
     def _put_lock_if_absent(
         self, row_key: bytes, operation_id: np.uint64, lock_column
     ) -> bool:
-        """Writes `operation_id` to `lock_column`, stamped now, only if absent."""
+        """Writes `operation_id` to `lock_column` only if absent; the server stamps it."""
         return self._check_and_put(
             row_key,
             lock_column,
             check_value=None,
             put_value=lock_column.serialize(operation_id),
-            put_timestamp=get_valid_timestamp(None),
         )
 
     def _acquire_lock_cell(
@@ -204,6 +202,9 @@ class Client(ClientWithIDGen, OperationLogger):
         return self._check(row_key, col_spec, "delete", [cell])
 
     def lock_root(self, root_id: np.uint64, operation_id: np.uint64) -> bool:
+        # TODO: refuse a root an edit has replaced, whose row holds a `NewParent` cell, as
+        # Bigtable's client does; `lock_root_indefinitely` and `renew_lock` owe it too.
+        # It waits for an HBase server to try it on.
         return self.lock_by_row_key_with_indefinite(
             serialize_uint64(root_id), operation_id
         )
@@ -474,14 +475,14 @@ class Client(ClientWithIDGen, OperationLogger):
         column: attributes._Attribute,
         check_value: bytes | None,
         put_value: bytes,
-        put_timestamp: datetime | None = None,
     ) -> bool:
         """Puts `put_value` in `column` if its cell holds `check_value`.
 
-        A `check_value` of None requires the cell to be absent.
+        A `check_value` of None requires the cell to be absent. The put carries no
+        timestamp, so the server stamps the cell from its own clock.
         """
         col_spec = hbase_utils.build_column_spec(column)
-        cells = [hbase_utils.build_cell(col_spec, put_value, put_timestamp)]
+        cells = [hbase_utils.build_cell(col_spec, put_value)]
         if check_value is not None:
             cells.insert(0, hbase_utils.build_cell(col_spec, check_value))
         return self._check(row_key, col_spec, "put", cells)
