@@ -132,6 +132,22 @@ def test_a_newest_read_returns_each_column_s_newest_cell_within_the_end_time(
     assert found == {column: newest[column] for column in columns}
 
 
+@pytest.mark.usefixtures("way")
+@pytest.mark.parametrize("properties", [PARENT, [PARENT]], ids=["one", "listed"])
+@pytest.mark.parametrize(
+    "versions, parents", [(1, [22]), (2, [22, 21]), (4, [22, 21, 20])]
+)
+def test_a_read_of_some_versions_returns_each_column_s_newest_so_many(
+    client, properties, versions, parents
+):
+    for version, time_stamp in enumerate([_EARLY, _LATE, _LATE + timedelta(days=1)]):
+        write_node(client, NODE, {PARENT: np.uint64(20 + version)}, time_stamp)
+    ask = {"node_ids": [NODE], "properties": properties, "versions": versions}
+    [row] = client.read_nodes(**ask).values()
+    cells = row if properties is PARENT else row[PARENT]
+    assert [int(cell.value) for cell in cells] == parents
+
+
 class TestReadAllRows:
     def test_a_fresh_table_holds_its_meta_and_version(self, client):
         assert set(client.read_all_rows().rows) == TABLE_ROWS
