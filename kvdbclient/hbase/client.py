@@ -335,6 +335,8 @@ class Client(ClientWithIDGen, OperationLogger):
         end_time=None,
         end_time_inclusive=False,
         user_id=None,
+        latest: bool = False,
+        value_from=None,
     ):
         single_column = isinstance(columns, attributes._Attribute)
         col_specs = hbase_utils.build_column_specs(columns)
@@ -370,8 +372,21 @@ class Client(ClientWithIDGen, OperationLogger):
                 "Need to either provide a valid set of rows, or both, a start row and an end row."
             )
 
-        for column_dict in rows.values():
-            deserialize_cells({columns: column_dict} if single_column else column_dict)
+        for row_key in list(rows):
+            column_dict = rows[row_key]
+            by_column = {columns: column_dict} if single_column else column_dict
+            if latest:
+                # HBase returns each column's cells newest first.
+                for cells in by_column.values():
+                    del cells[1:]
+            if value_from is not None:
+                # Bigtable's value range, applied as cells arrive: raw bytes compared.
+                for cells in by_column.values():
+                    cells[:] = [cell for cell in cells if cell.value >= value_from]
+                if not any(by_column.values()):
+                    del rows[row_key]
+                    continue
+            deserialize_cells(by_column)
         return rows
 
     def _read_byte_row(
@@ -381,6 +396,7 @@ class Client(ClientWithIDGen, OperationLogger):
         start_time=None,
         end_time=None,
         end_time_inclusive=False,
+        latest: bool = False,
     ):
         row = self._read_byte_rows(
             row_keys=[row_key],
@@ -388,6 +404,7 @@ class Client(ClientWithIDGen, OperationLogger):
             start_time=start_time,
             end_time=end_time,
             end_time_inclusive=end_time_inclusive,
+            latest=latest,
         )
         return row.get(row_key, column_view({}, columns))
 

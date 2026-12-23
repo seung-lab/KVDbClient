@@ -5,6 +5,7 @@ EDGE_AFFINITY = np.dtype("float32").newbyteorder("L")
 EDGE_AREA = np.dtype("uint64").newbyteorder("L")
 
 COUNTER = np.dtype("int64").newbyteorder("B")
+FLAG = np.dtype("bool")
 
 COORDINATES = np.dtype("int64").newbyteorder("L")
 CHUNKSIZE = np.dtype("uint64").newbyteorder("L")

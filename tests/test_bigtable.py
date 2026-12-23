@@ -7,6 +7,7 @@ from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
 
+from kvdbclient import attributes
 from kvdbclient.base import ColumnFamilyConfig
 
 from helpers import CHILD
@@ -33,6 +34,24 @@ def test_an_empty_column_filter_raises(client):
     write_node(client, 100, {CHILD: node_ids(10)})
     with pytest.raises(ValueError, match="Empty column filter"):
         client.read_nodes(node_ids=[np.uint64(100)], properties=[])
+
+
+def test_ids_holding_a_value_are_found_by_a_filter_at_the_server(client, monkeypatch):
+    """The Bigtable client's own read: the value is matched by the request's filter."""
+    flag, invalid = attributes.Hierarchy.Integrity, 1
+    write_node(client, 100, {flag: invalid})
+    write_node(client, 200, {flag: 2})
+    asked = []
+    read = client._read
+
+    def filtered(row_keys=None, row_ranges=None, row_filter=None):
+        asked.append(row_filter)
+        return read(row_keys=row_keys, row_ranges=row_ranges, row_filter=row_filter)
+
+    monkeypatch.setattr(client, "_read", filtered)
+    found = client.read_node_ids_holding(np.uint64(100), np.uint64(200), flag, invalid)
+    assert found.tolist() == [100]
+    assert len(asked) == 1 and asked[0] is not None
 
 
 def test_a_family_with_both_limits_collects_by_both(client_no_table):

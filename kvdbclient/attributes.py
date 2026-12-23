@@ -160,6 +160,18 @@ class Connectivity:
 
 
 class Hierarchy:
+    class IntegrityStates(Enum):
+        VALID = 0  # no edit met damage under the root; never written
+        INVALID = 1  # an edit met damage under the root
+        REPAIRED = 2  # the edit that met the damage repaired it and replaced the root
+        REPAIR_ATTEMPTED = 3  # the edit's repair failed, and the damage stands
+
+    # Present only on a root an edit met damage under, so a filter on its value finds
+    # the roots in one state with no row decoded.
+    Integrity = _Attribute(
+        key=b"integrity", family_id="0", serializer=serializers.UInt64String()
+    )
+
     Child = _Attribute(
         key=b"children",
         family_id="0",
@@ -334,6 +346,33 @@ class OperationLogs:
         serializer=serializers.NumPyArray(dtype=basetypes.NODE_ID),
     )
 
+    # Present only on an edit that read a cross edge to a node an earlier edit had
+    # replaced, so a filter on the column finds those edits with no row decoded.
+    StaleCrossEdges = _Attribute(
+        key=b"stale_cx",
+        family_id="2",
+        serializer=serializers.NumPyValue(dtype=basetypes.FLAG),
+    )
+
+    # Whole milliseconds from an edit's log row written to its rows written, set when
+    # it succeeds. Zero-padded digits sort as numbers, so a value range in storage
+    # selects the edits that took at least so long.
+    Duration = _Attribute(
+        key=b"duration_ms", family_id="0", serializer=serializers.UInt64String()
+    )
+
+    # Whole milliseconds the gate of an edit's first run took, present on a succeeded or
+    # failed edit whose gate ran; no part of it is in `RepairDuration`.
+    GateDuration = _Attribute(
+        key=b"gate_ms", family_id="0", serializer=serializers.UInt64String()
+    )
+
+    # Whole milliseconds the repair of an edit took, its own gate included, present on a
+    # succeeded or failed edit that started one.
+    RepairDuration = _Attribute(
+        key=b"repair_ms", family_id="0", serializer=serializers.UInt64String()
+    )
+
     @staticmethod
     def all():
         return [
@@ -354,6 +393,10 @@ class OperationLogs:
             OperationLogs.OperationException,
             OperationLogs.OperationTimeStamp,
             OperationLogs.L2ChunkLockScope,
+            OperationLogs.StaleCrossEdges,
+            OperationLogs.Duration,
+            OperationLogs.GateDuration,
+            OperationLogs.RepairDuration,
         ]
 
 
