@@ -62,6 +62,16 @@ class TestFromKey:
             from_key("99", b"nonexistent")
 
 
+class TestHierarchy:
+    def test_the_integrity_flag_stores_each_state_as_a_value_of_its_own(self):
+        flag, states = Hierarchy.Integrity, Hierarchy.IntegrityStates
+        assert from_key("0", b"integrity") is flag
+        assert [state.value for state in states] == [0, 1, 2, 3]
+        stored = [flag.serialize(state.value) for state in states]
+        assert len(set(stored)) == len(states)
+        assert [flag.deserialize(value) for value in stored] == [0, 1, 2, 3]
+
+
 class TestOperationLogs:
     def test_all_returns_list(self):
         result = OperationLogs.all()
@@ -76,8 +86,33 @@ class TestOperationLogs:
             OperationLogs.Status,
             OperationLogs.OperationTimeStamp,
             OperationLogs.L2ChunkLockScope,
+            OperationLogs.StaleCrossEdges,
+            OperationLogs.Duration,
+            OperationLogs.GateDuration,
+            OperationLogs.RepairDuration,
         ):
             assert attr in result
+
+    @pytest.mark.parametrize(
+        "key, column",
+        [
+            (b"gate_ms", OperationLogs.GateDuration),
+            (b"repair_ms", OperationLogs.RepairDuration),
+        ],
+    )
+    def test_the_gate_s_and_the_repair_s_times_store_as_the_edit_s_does(
+        self, key, column
+    ):
+        # The duration's serializer keeps numeric order, so storage selects on these too.
+        took = np.uint64(1250)
+        assert from_key("0", key) is column
+        assert column.serialize(took) == OperationLogs.Duration.serialize(took)
+        assert column.deserialize(column.serialize(took)) == took
+
+    def test_the_stale_cross_edges_flag_reads_back_set(self):
+        flag = OperationLogs.StaleCrossEdges
+        assert from_key("2", b"stale_cx") is flag
+        assert flag.serializer.deserialize(flag.serializer.serialize(True))
 
     def test_status_codes(self):
         assert OperationLogs.StatusCodes.SUCCESS.value == 0

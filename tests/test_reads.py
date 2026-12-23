@@ -17,6 +17,8 @@ PARENT = attributes.Hierarchy.Parent
 NODE = np.uint64(100)
 TABLE_ROWS = {attributes.TableMeta.key, attributes.TableVersion.key}
 _HOUR = timedelta(hours=1)
+_EARLY = datetime(2024, 1, 1, tzinfo=timezone.utc)
+_LATE = _EARLY + timedelta(days=1)
 _READS = {
     "ids": lambda client, **kw: client.read_nodes(
         node_ids=[NODE], properties=CHILD, **kw
@@ -99,6 +101,37 @@ def test_a_time_window_keeps_only_cells_inside_it(node, read, window, found):
     assert (NODE in data) is found
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda client, **kw: client.read_nodes(node_ids=[NODE], **kw)[NODE],
+        lambda client, **kw: client.read_node(NODE, **kw),
+    ],
+    ids=["rows", "row"],
+)
+@pytest.mark.parametrize(
+    "properties, columns",
+    [(CHILD, [CHILD]), ([CHILD, PARENT], [CHILD, PARENT]), (None, [CHILD, PARENT])],
+    ids=["one", "listed", "all"],
+)
+def test_a_newest_read_returns_each_column_s_newest_cell_within_the_end_time(
+    client, read, properties, columns
+):
+    times = [_EARLY, _LATE, _LATE + timedelta(days=1)]
+    for version, time_stamp in enumerate(times):
+        cells = {CHILD: node_ids(10 + version), PARENT: np.uint64(20 + version)}
+        write_node(client, NODE, cells, time_stamp)
+    bound = {"end_time": _LATE, "end_time_inclusive": True}
+    data = read(client, properties=properties, latest=True, **bound)
+    by_column = {CHILD: data} if properties is CHILD else data
+    found = {
+        column: [(cell.value.tolist(), cell.timestamp) for cell in cells]
+        for column, cells in by_column.items()
+    }
+    newest = {CHILD: [([11], _LATE)], PARENT: [(21, _LATE)]}
+    assert found == {column: newest[column] for column in columns}
+
+
 class TestReadAllRows:
     def test_a_fresh_table_holds_its_meta_and_version(self, client):
         assert set(client.read_all_rows().rows) == TABLE_ROWS
@@ -113,3 +146,26 @@ def test_a_read_spanning_several_requests_returns_every_row(client_small_batch):
     ids = write_nodes(client_small_batch, range(7_000_000, 7_000_100))
     data = client_small_batch.read_nodes(node_ids=ids, properties=CHILD)
     np.testing.assert_array_equal([data[i][0].value[0] for i in ids], ids)
+
+
+def test_ids_holding_a_value_are_those_whose_newest_cell_holds_it(client):
+    """Both ends of the range count, and a row is judged by its newest cell alone."""
+    flag, states = attributes.Hierarchy.Integrity, attributes.Hierarchy.IntegrityStates
+    invalid, repaired = states.INVALID.value, states.REPAIRED.value
+    write_node(client, 100, {flag: repaired}, time_stamp=_EARLY)
+    write_node(client, 100, {flag: invalid}, time_stamp=_LATE)
+    write_node(client, 200, {flag: repaired})
+    write_node(client, 300, {flag: invalid})
+    write_node(client, 400, {CHILD: node_ids(10)})
+
+    def holding(start: int, end: int, value: int) -> list[int]:
+        span = np.uint64(start), np.uint64(end)
+        ids = client.read_node_ids_holding(*span, flag, value)
+        assert ids.dtype == np.uint64
+        return ids.tolist()
+
+    assert holding(100, 400, invalid) == [100, 300]
+    assert holding(100, 400, repaired) == [200]
+    assert holding(101, 299, invalid) == []
+    assert holding(300, 300, invalid) == [300]
+    assert holding(100, 400, states.REPAIR_ATTEMPTED.value) == []

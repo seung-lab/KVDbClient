@@ -39,7 +39,9 @@ from ..base import column_view
 from ..base import deserialize_cells
 from ..base import log_lock_holders
 from .. import attributes
+from .. import basetypes
 from .. import exceptions
+from ..serializers import deserialize_uint64
 from ..serializers import serialize_uint64
 
 CHECK_AND_MUTATE_TIMEOUT_S = 30.0
@@ -98,6 +100,16 @@ def _close_quietly(data_client) -> None:
         data_client.close()
     except Exception:
         pass
+
+
+def _row_range(start_key: bytes, end_key: bytes, end_inclusive: bool) -> RowRange:
+    """The rows from `start_key`, included, to `end_key`, included when `end_inclusive`."""
+    return RowRange(
+        start_key=start_key,
+        end_key=end_key,
+        start_is_inclusive=True,
+        end_is_inclusive=end_inclusive,
+    )
 
 
 def _gc_rule(column_family: ColumnFamilyConfig):
@@ -393,19 +405,14 @@ class Client(ClientWithIDGen, OperationLogger):
         end_time=None,
         end_time_inclusive=False,
         user_id=None,
+        latest: bool = False,
+        value_from=None,
     ):
         row_ranges = None
         if row_keys is not None:
             pass
         elif start_key is not None and end_key is not None:
-            row_ranges = [
-                RowRange(
-                    start_key=start_key,
-                    end_key=end_key,
-                    start_is_inclusive=True,
-                    end_is_inclusive=end_key_inclusive,
-                )
-            ]
+            row_ranges = [_row_range(start_key, end_key, end_key_inclusive)]
         else:
             raise exceptions.PreconditionError(
                 "Need to either provide a valid set of rows, or"
@@ -418,6 +425,8 @@ class Client(ClientWithIDGen, OperationLogger):
             end_time=end_time,
             end_inclusive=end_time_inclusive,
             user_id=user_id,
+            latest=latest,
+            value_from=value_from,
         )
 
         rows = self._read(
@@ -438,12 +447,14 @@ class Client(ClientWithIDGen, OperationLogger):
         start_time=None,
         end_time=None,
         end_time_inclusive=False,
+        latest: bool = False,
     ):
         filter_ = utils.get_time_range_and_column_filter(
             columns=columns,
             start_time=start_time,
             end_time=end_time,
             end_inclusive=end_time_inclusive,
+            latest=latest,
         )
         row = self._table.read_row(row_key, row_filter=filter_)
         if row is None:
@@ -477,6 +488,24 @@ class Client(ClientWithIDGen, OperationLogger):
             for chunk in queries
             for row in self._table.read_rows(chunk)
         }
+
+    def read_node_ids_holding(
+        self,
+        start_id: np.uint64,
+        end_id: np.uint64,
+        column: attributes._Attribute,
+        value,
+    ) -> np.ndarray:
+        """
+        The ids from `start_id` to `end_id`, both included, of the rows whose newest
+        cell of `column` holds exactly `value`, sorted. Storage filters on the value.
+        """
+        span = _row_range(serialize_uint64(start_id), serialize_uint64(end_id), True)
+        rows = self._read(
+            row_ranges=[span], row_filter=utils.get_exact_value_filter(column, value)
+        )
+        ids = [deserialize_uint64(key) for key in rows]
+        return np.sort(np.array(ids, dtype=basetypes.NODE_ID))
 
     def read_all_rows(self):
         return LegacyRows(

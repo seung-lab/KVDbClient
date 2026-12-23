@@ -55,6 +55,12 @@ def _holding(column: attributes._Attribute, value) -> list[RowFilter]:
     ]
 
 
+def get_exact_value_filter(column: attributes._Attribute, value) -> RowFilterChain:
+    """Matches a row whose newest cell in `column` holds exactly `value`."""
+    in_column, holding = _holding(column, value)
+    return RowFilterChain([in_column, CellsColumnLimitFilter(1), holding])
+
+
 def row_to_column_dict(row) -> Dict[attributes._Attribute, list]:
     """Convert a BigtableDataClient Row to {attribute: [BaseCell, ...]} dict."""
     column_dict: Dict[attributes._Attribute, list] = {}
@@ -114,7 +120,13 @@ def get_time_range_and_column_filter(
     end_time: Optional[datetime] = None,
     end_inclusive: bool = False,
     user_id: Optional[str] = None,
+    latest: bool = False,
+    value_from: Optional[bytes] = None,
 ) -> RowFilter:
+    """Keeps the columns' cells in the time range; with `latest`, each column's newest
+    of them alone, the limit following the time range so it counts only cells inside it;
+    with `value_from`, only cells whose raw value is at least those bytes.
+    """
     time_filter = _get_time_range_filter(
         start_time=start_time, end_time=end_time, end_inclusive=end_inclusive
     )
@@ -126,6 +138,10 @@ def get_time_range_and_column_filter(
             )
         column_filter = _get_column_filter(columns)
         filters = [column_filter, time_filter]
+    if latest:
+        filters.append(CellsColumnLimitFilter(1))
+    if value_from is not None:
+        filters.append(ValueRangeFilter(start_value=value_from, inclusive_start=True))
     if user_id is not None:
         user_filter = _get_user_filter(user_id=user_id)
         filters.append(user_filter)

@@ -418,8 +418,12 @@ class SimpleClient(ABC):
         start_time=None,
         end_time=None,
         end_time_inclusive=False,
+        latest: bool = False,
     ):
-        """Read a single row (raw bytes, deserialized by column attribute)."""
+        """Read a single row (raw bytes, deserialized by column attribute).
+
+        With `latest`, each column holds only its newest cell within the time range.
+        """
 
     @abstractmethod
     def _read_byte_rows(
@@ -433,8 +437,15 @@ class SimpleClient(ABC):
         end_time=None,
         end_time_inclusive=False,
         user_id=None,
+        latest: bool = False,
+        value_from=None,
     ):
-        """Read multiple rows (raw bytes, deserialized by column attribute)."""
+        """Read multiple rows (raw bytes, deserialized by column attribute).
+
+        With `latest`, each column holds only its newest cell within the time range;
+        with `value_from`, only cells whose raw value is at least those bytes, and only
+        rows left holding a cell.
+        """
 
     @abstractmethod
     def _delete_meta(self):
@@ -497,6 +508,8 @@ class SimpleClient(ABC):
         end_time_inclusive: bool = False,
         fake_edges: bool = False,
         attr_keys: bool = True,
+        latest: bool = False,
+        value_from: typing.Optional[bytes] = None,
     ):
         if node_ids is not None and len(node_ids) > self._max_row_key_count:
             node_ids = np.sort(node_ids)
@@ -522,6 +535,8 @@ class SimpleClient(ABC):
             end_time=end_time,
             end_time_inclusive=end_time_inclusive,
             user_id=user_id,
+            latest=latest,
+            value_from=value_from,
         )
         if attr_keys:
             return {
@@ -543,6 +558,7 @@ class SimpleClient(ABC):
         end_time=None,
         end_time_inclusive: bool = False,
         fake_edges: bool = False,
+        latest: bool = False,
     ):
         return self._read_byte_row(
             row_key=serialize_uint64(node_id, fake_edges=fake_edges),
@@ -550,7 +566,28 @@ class SimpleClient(ABC):
             start_time=start_time,
             end_time=end_time,
             end_time_inclusive=end_time_inclusive,
+            latest=latest,
         )
+
+    def read_node_ids_holding(
+        self,
+        start_id: np.uint64,
+        end_id: np.uint64,
+        column: attributes._Attribute,
+        value,
+    ) -> np.ndarray:
+        """
+        The ids from `start_id` to `end_id`, both included, of the rows whose newest
+        cell of `column` holds exactly `value`, sorted. A backend that filters on a
+        value at the server overrides this read of the range, which compares it here.
+        """
+        rows = self.read_nodes(
+            start_id=start_id, end_id=end_id, end_id_inclusive=True, properties=column
+        )
+        held = [
+            node for node, cells in rows.items() if cells and cells[0].value == value
+        ]
+        return np.sort(np.array(held, dtype=basetypes.NODE_ID))
 
     def write_nodes(self, nodes, root_ids=None, operation_id=None):
         pass
@@ -565,6 +602,17 @@ class SimpleClient(ABC):
             return {}, None
         return log_record, _flatten_log(log_record)
 
+    def _read_log_rows(self, operation_ids, **filters):
+        """The log rows of `operation_ids`, or of every operation id issued when None."""
+        if operation_ids is not None:
+            return self.read_nodes(node_ids=operation_ids, **filters)
+        return self.read_nodes(
+            start_id=np.uint64(0),
+            end_id=self.get_max_operation_id(),
+            end_id_inclusive=True,
+            **filters,
+        )
+
     def read_log_entries(
         self,
         operation_ids=None,
@@ -573,25 +621,43 @@ class SimpleClient(ABC):
         start_time=None,
         end_time=None,
         end_time_inclusive: bool = False,
+        having: attributes._Attribute = None,
+        min_duration_ms: typing.Optional[int] = None,
     ):
+        """
+        Operation log rows by id, each flattened to its newest values and its op time.
+        `having` keeps the operations whose row holds that column within the time range:
+        storage filters on the column alone, and each row it keeps is then read whole.
+        `min_duration_ms` keeps, the same way, those whose newest duration is at least it.
+        """
         if properties is None:
             properties = attributes.OperationLogs.all()
-        filters = dict(
-            user_id=user_id,
-            properties=properties,
+        times = dict(
             start_time=start_time,
             end_time=end_time,
             end_time_inclusive=end_time_inclusive,
         )
-        if operation_ids is None:
-            logs_d = self.read_nodes(
-                start_id=np.uint64(0),
-                end_id=self.get_max_operation_id(),
-                end_id_inclusive=True,
-                **filters,
+        value_from = None
+        if min_duration_ms is not None:
+            if having is not None:
+                raise ValueError("pass `having` or `min_duration_ms`, not both")
+            having = attributes.OperationLogs.Duration
+            value_from = having.serialize(np.uint64(min_duration_ms))
+        if having is not None:
+            kept = self._read_log_rows(
+                operation_ids,
+                properties=[having],
+                value_from=value_from,
+                latest=value_from is not None,
+                **times,
             )
-        else:
-            logs_d = self.read_nodes(node_ids=operation_ids, **filters)
+            operation_ids = list(kept)
+            if not operation_ids:
+                return {}
+            times = {}
+        logs_d = self._read_log_rows(
+            operation_ids, user_id=user_id, properties=properties, **times
+        )
         if not logs_d:
             return {}
         for record in logs_d.values():
