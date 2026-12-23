@@ -12,21 +12,8 @@ import numpy as np
 
 from . import basetypes
 
-
-class _Marker:
-    """A named value no storage answer can be."""
-
-    __slots__ = ("_name",)
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __repr__(self) -> str:
-        return self._name
-
-
-#: Storage was asked for the row and holds nothing for it.
-ABSENT = _Marker("ABSENT")
+#: Storage was asked for the row and holds nothing for it: a value no answer can be.
+ABSENT = object()
 
 #: Reads the given rows from storage and returns what it found, keyed by row.
 Loader = Callable[[np.ndarray], Mapping[int, object]]

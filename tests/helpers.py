@@ -1,4 +1,7 @@
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 
@@ -7,6 +10,7 @@ from kvdbclient import basetypes
 from kvdbclient.attributes import OperationLogs
 from kvdbclient.serializers import serialize_uint64
 
+ROOT = Path(__file__).resolve().parents[1]
 CHILD = attributes.Hierarchy.Child
 TEST_META = {"test": True}
 TEST_VERSION = "0.0.1"
@@ -24,6 +28,16 @@ LOG_ROOTS = node_ids(100, 200)
 
 def raise_backend_error(*_):
     raise RuntimeError("backend down")
+
+
+def run_apart(script: str) -> str:
+    """Runs `script` by a Python of its own, from the repo's root, which must not fail;
+    what it says on its error stream."""
+    ended = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, stderr=subprocess.PIPE, text=True
+    )
+    assert ended.returncode == 0, ended.stderr
+    return ended.stderr
 
 
 def no_future(roots) -> dict[np.uint64, np.ndarray]:

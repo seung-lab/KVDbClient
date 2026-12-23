@@ -318,12 +318,10 @@ def read(
 
 def broke(error: BaseException) -> bool:
     """
-    Whether `error` came from the library's helpers as this module uses them: raised
-    here or in the library, not in a column's reader.
+    Whether `error`, one caught, came from the library's helpers as this module uses
+    them: raised here or in the library, not in a column's reader.
     """
     frame = error.__traceback__
-    if frame is None:
-        return False
     while frame.tb_next is not None:
         frame = frame.tb_next
     where = frame.tb_frame.f_code.co_filename

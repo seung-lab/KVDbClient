@@ -49,12 +49,6 @@ def _me() -> object:
     return None if greenlet is None else greenlet.getcurrent()
 
 
-def running() -> tuple[int, object]:
-    """What runs now: the calling thread, and in it the caller or a function begun beside
-    it, equal for no two of them."""
-    return threading.get_ident(), _me()
-
-
 def lost() -> float:
     """Seconds in which what runs had no turn, or gave one on. By how much it grew between
     two readings of a clock is what to leave out of the time between them, for the time

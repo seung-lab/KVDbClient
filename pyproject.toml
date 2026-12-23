@@ -38,6 +38,11 @@ include = ["kvdbclient*", "kvdbclient_testing*"]
 [tool.setuptools_scm]
 fallback_version = "0.7.0"
 
+# What the package does without its decoder, or without `greenlet`, is tested in processes
+# of their own, whose lines count too.
+[tool.coverage.run]
+patch = ["subprocess"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 filterwarnings = [

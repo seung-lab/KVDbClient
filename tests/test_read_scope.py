@@ -84,6 +84,23 @@ def _unwrapped(client) -> bool:
     return getattr(client.read_nodes, "__func__", None) is type(client).read_nodes
 
 
+#: Each read a stand-in serves, giving the newest value of one column in one row.
+_READS = {
+    "read_nodes": lambda client, row, column: client.read_nodes(
+        node_ids=[row], properties=column
+    )[row][0].value,
+    "read_node": lambda client, row, column: client.read_node(row, column)[0].value,
+    "read_newest": lambda client, row, column: client.read_newest(
+        [row], {column: 0}
+    ).values,
+}
+
+
+def _by(*names: str):
+    """Runs a test once by each of these of `_READS`, its `read`."""
+    return pytest.mark.parametrize("read", [_READS[name] for name in names], ids=names)
+
+
 class TestRepeatableReads:
     def test_through_a_stand_in_a_repeated_read_is_its_first_answer(self, locked):
         client, rewrite = locked
@@ -493,14 +510,27 @@ class TestRepeatableReads:
         rewrite(None, columns={ATOMIC: node_ids(3, 4).reshape(1, 2)})
         assert client.read_nodes(**ask)[NODE][0].value.tolist() == [[1, 2]]
 
-    def test_a_lock_column_read_is_storage_s(self, locked):
+    @_by("read_nodes", "read_node")
+    def test_a_lock_column_read_is_storage_s(self, locked, read):
         """i.4: a lock cell changes outside `write`, so its read reaches storage each time."""
         client, _ = locked
-        ask = {"node_ids": [ROOT], "properties": attributes.Concurrency.Lock}
-        taken = client.read_nodes(**ask)[ROOT][0].timestamp
-        time.sleep(0.01)
-        assert client.renew_lock(ROOT, OP)
-        assert client.read_nodes(**ask)[ROOT][0].timestamp > taken
+        assert read(client, ROOT, attributes.Concurrency.Lock) == OP
+        client.unlock_root(ROOT, OP)
+        _lock(client, operation=np.uint64(2))
+        assert read(client, ROOT, attributes.Concurrency.Lock) == 2
+
+    @pytest.mark.parametrize(
+        "read",
+        [
+            lambda client: client.read_node(properties=CHILD),
+            lambda client: client.read_node(NODE, CHILD, None, None, *[False] * 4),
+        ],
+        ids=["no row", "one argument too many"],
+    )
+    def test_a_read_its_client_would_refuse_is_refused_the_same(self, locked, read):
+        client, _ = locked
+        with pytest.raises(TypeError, match="argument"):
+            read(client)
 
     @pytest.mark.parametrize(
         "read",
@@ -562,15 +592,14 @@ class TestRepeatableReads:
         assert client.renew_lock(ROOT, OP)
         assert client.get_lock_timestamp(ROOT, OP) > taken
 
-    def test_another_thread_reads_storage(self, locked):
+    @_by("read_nodes", "read_node", "read_newest")
+    def test_another_thread_reads_storage(self, locked, read):
         client, rewrite = locked
-        client.read_nodes(node_ids=[NODE], properties=CHILD)
+        assert read(client, NODE, CHILD).tolist() == [10]
         rewrite(11)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            seen = pool.submit(
-                client.read_nodes, node_ids=[NODE], properties=CHILD
-            ).result()
-        assert _child(seen) == [11]
+            assert pool.submit(read, client, NODE, CHILD).result().tolist() == [11]
+        assert read(client, NODE, CHILD).tolist() == [10]
 
     def test_a_caller_s_change_to_a_row_leaves_the_next_answer_whole(self, locked):
         client, _ = locked

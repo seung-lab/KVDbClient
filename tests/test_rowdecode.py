@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,6 +18,7 @@ from google.cloud.bigtable.data._sync_autogen._read_rows import _ReadRowsOperati
 from google.cloud.bigtable.data.exceptions import InvalidChunk
 
 from kvdbclient import attributes
+from kvdbclient import base
 from kvdbclient.base import Cell
 from kvdbclient.base import WholeRow
 from kvdbclient.base import newest_cells
@@ -27,13 +27,14 @@ from kvdbclient.serializers import Reader
 from kvdbclient.utils import from_micros
 
 from helpers import CHILD
+from helpers import ROOT
 from helpers import node_ids
+from helpers import run_apart
 from helpers import write_node
 from local_bigtable import LocalBigtable
 from local_bigtable import chunk
 from local_bigtable import response
 
-ROOT = Path(__file__).resolve().parents[1]
 rows = bigtable_client._rows
 native = pytest.mark.usefixtures("decoder")
 BIGTABLE = pytest.mark.parametrize("backend", ["bigtable"], indirect=True)
@@ -544,12 +545,18 @@ def _random_rows(rng, versions: int) -> tuple[list, list]:
 
 
 @native
+@pytest.mark.parametrize("built", [True, False], ids=["built", "not built"])
 @pytest.mark.parametrize("versions", [0, 1, 2])
-def test_the_newest_cells_of_rows_are_those_each_row_s_cut_gives(versions):
+def test_the_newest_cells_of_rows_are_those_each_row_s_cut_gives(
+    monkeypatch, versions, built
+):
     """Rows of several reads in any order, one twice and one absent, at every time and
     column set: compiled, uncompiled, the two mixed and by `cut`, cell by cell, in the
     rows' order and each row's own; the rows that cannot tell are those whose cut cannot.
+    The same where the decoder is not built.
     """
+    if not built:
+        monkeypatch.setattr(base, "_rowdecode", None)
     rng = np.random.default_rng(274 + versions)
     ours, theirs = _random_rows(rng, versions)
     order = [*rng.permutation(len(ours)), 0]
@@ -692,46 +699,52 @@ def test_a_read_failing_inside_the_library_s_own_code_turns_the_decoder_off(
     assert frame.tb_frame.f_code.co_filename.startswith(decoder._LIBRARY)
 
 
+def _unreadable(_what):
+    raise TypeError("an unreadable value")
+
+
 @BIGTABLE
+@pytest.mark.parametrize(
+    "reader",
+    [_unreadable, lambda _serializer: Reader(_unreadable)],
+    ids=["the column's", "a value's"],
+)
 def test_a_first_read_failing_in_a_column_s_reader_raises_and_keeps_the_decoder(
-    client, decoder, monkeypatch
+    client, decoder, monkeypatch, reader
 ):
     write_node(client, 1, {CHILD: node_ids(10, 11)})
-
-    def unreadable(_value):
-        raise TypeError("an unreadable value")
-
-    monkeypatch.setattr(
-        type(CHILD.serializer), "reader", lambda _self: Reader(unreadable)
-    )
+    monkeypatch.setattr(type(CHILD.serializer), "reader", reader)
     with pytest.raises(TypeError, match="an unreadable value"):
         client.read_nodes(node_ids=node_ids(1), properties=CHILD)
     assert bigtable_client._rows is decoder
 
 
 def test_a_client_without_the_compiled_decoder_imports_and_reads_through_the_library():
-    hidden = (
+    said = run_apart(
         "import sys; sys.modules['kvdbclient._rowdecode'] = None;"
         "from kvdbclient.bigtable import client; assert client._rows is None"
     )
-    subprocess.run([sys.executable, "-c", hidden], cwd=ROOT, check=True)
+    assert "reads go by the library's path" not in said
 
 
-@pytest.mark.usefixtures("decoder")
-def test_a_library_without_a_helper_the_reads_take_is_said_at_import():
-    lacking = (
-        "import google.cloud.bigtable.data as data;"
-        "del data._helpers._attempt_timeout_generator;"
+@native
+@pytest.mark.parametrize(
+    "lacked, said",
+    [
+        ("data._helpers._attempt_timeout_generator", "_attempt_timeout_generator"),
+        (
+            "data._sync_autogen._read_rows._ReadRowsOperation._revise_request_rowset",
+            "no longer trims a request",
+        ),
+        ("zstandard.BufferWithSegmentsCollection", "decompresses no batch of frames"),
+    ],
+    ids=["a helper", "a request's trimming", "a batch of frames"],
+)
+def test_a_library_without_what_the_reads_take_is_said_at_import(lacked, said):
+    assert said in run_apart(
+        f"import zstandard; from google.cloud.bigtable import data; del {lacked};"
         "from kvdbclient.bigtable import client; assert client._rows is None"
     )
-    ended = subprocess.run(
-        [sys.executable, "-c", lacking],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert "_attempt_timeout_generator" in ended.stderr
 
 
 def test_a_build_without_a_compiler_installs_without_the_compiled_decoder(tmp_path):

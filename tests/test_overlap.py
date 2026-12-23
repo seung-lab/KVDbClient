@@ -14,6 +14,7 @@ import pytest
 from kvdbclient import attributes, overlap
 from kvdbclient.serializers import serialize_uint64_batch
 
+from helpers import run_apart
 from local_bigtable import PATIENCE_S, LocalBigtable, chunk, response
 
 PARENT = attributes.Hierarchy.Parent
@@ -51,6 +52,14 @@ class _Log(list):
             return name
 
         return read_all
+
+
+def test_where_greenlet_is_not_installed_functions_run_all_the_same():
+    run_apart(
+        "import sys; sys.modules['greenlet'] = None;"
+        "from kvdbclient import overlap; assert overlap.greenlet is None;"
+        "assert overlap.together(int, str) == [0, '']"
+    )
 
 
 def test_together_gives_each_function_s_own_value_in_order(turns):
@@ -330,7 +339,8 @@ def test_what_is_lost_to_others_turns_leaves_each_its_own_seconds(clock):
     assert spent == {"me": 100, "outer": 30, "inner": 3}
 
 
-def test_one_closed_before_its_end_stops_where_it_waits():
+def test_one_closed_before_its_end_stops_where_it_waits(turns):
+    """Where functions take no turns, one closed before its result was asked never ran."""
     log = _Log()
 
     def read():
@@ -341,7 +351,10 @@ def test_one_closed_before_its_end_stops_where_it_waits():
 
     with overlap.beside(read) as beside:
         log.reader("me", 1)()
-    assert log == ["w0 sent", "me0 sent", "w0 rows", "w1 sent", "me0 rows", "left"]
+    if turns:
+        assert log == ["w0 sent", "me0 sent", "w0 rows", "w1 sent", "me0 rows", "left"]
+    else:
+        assert log == ["me0 sent", "me0 rows"]
     assert beside.done and overlap.begun() == []
     log.reader("me", 2)()
     with pytest.raises(RuntimeError, match="closed before its end"):
