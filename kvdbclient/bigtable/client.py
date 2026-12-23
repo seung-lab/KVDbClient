@@ -517,7 +517,8 @@ class Client(ClientWithIDGen, OperationLogger):
             row_ranges=row_ranges,
             row_filter=filter_,
             whole=whole,
-            versions=versions,
+            # Only a row kept to be cut again has to tell what its read left out.
+            versions=versions if whole else None,
         )
 
         if whole:
