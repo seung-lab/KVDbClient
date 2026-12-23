@@ -11,6 +11,7 @@ from kvdbclient.utils import (
     get_min_time,
     get_valid_timestamp,
     get_compatible_time_stamp,
+    to_micros,
 )
 
 
@@ -65,3 +66,17 @@ class TestCompatibleTimestamp:
     def test_exact_no_change(self, rounding):
         ts = datetime.datetime(2023, 6, 15, 12, 0, 0, 3000)
         assert rounding(ts) == ts
+
+
+@pytest.mark.parametrize(
+    "zone, hour",
+    [
+        (None, 12),
+        (datetime.timezone.utc, 12),
+        (datetime.timezone(datetime.timedelta(hours=-5)), 7),
+    ],
+    ids=["none", "UTC", "five hours behind"],
+)
+def test_microseconds_count_from_the_epoch_a_naive_time_as_utc(zone, hour):
+    moment = datetime.datetime(1970, 1, 2, hour, 0, 0, 7, tzinfo=zone)
+    assert to_micros(moment) == 36 * 3600 * 1_000_000 + 7

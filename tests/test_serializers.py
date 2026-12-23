@@ -57,6 +57,22 @@ def test_an_array_serializer_names_its_dtype_as_basetype():
     assert NumPyArray(dtype=NODE_ID).basetype == NODE_ID.type
 
 
+@pytest.mark.parametrize(
+    "options, stride",
+    [
+        ({}, 8),
+        ({"shape": (-1, 2)}, 16),
+        ({"shape": (-1, 2), "order": "C"}, 16),
+        ({"shape": (-1, 2), "order": "F"}, None),
+        ({"shape": (2, -1)}, None),
+    ],
+    ids=["flat", "pairs", "pairs by row", "pairs by column", "two rows"],
+)
+def test_only_an_array_of_rows_of_a_fixed_width_can_share_a_buffer(options, stride):
+    layout = NumPyArray(dtype=NODE_ID, **options).reader().layout
+    assert (layout and layout.stride) == stride
+
+
 @pytest.mark.parametrize("node_id", [np.uint64(42), np.uint64(12345678901234567890)])
 def test_node_ids_pad_to_twenty_digits(node_id):
     assert pad_node_id(node_id) == f"{int(node_id):020d}"
