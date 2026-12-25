@@ -122,6 +122,14 @@ def test_a_keyed_read_sent_as_several_requests_returns_what_one_returns(one_tabl
     assert all(found[i][0].value.tolist() == [i] for i in ids.tolist())
 
 
+def test_a_new_table_deletes_no_cell_for_its_age(client_no_table):
+    client_no_table.create_table({}, "1.0")
+    families = client_no_table._admin_table.list_column_families()
+    rules = {name: family.gc_rule for name, family in families.items()}
+    newest = MaxVersionsGCRule(1)
+    assert rules == {"0": None, "1": newest, "2": None, "3": None, "4": None}
+
+
 def test_a_family_with_both_limits_collects_by_both(client_no_table):
     both = ColumnFamilyConfig("5", max_versions=1, max_age=timedelta(days=1))
     families = [ColumnFamilyConfig("0"), both]
