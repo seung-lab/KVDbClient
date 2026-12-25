@@ -62,6 +62,38 @@ def test_where_greenlet_is_not_installed_functions_run_all_the_same():
     )
 
 
+#: Functions begun some C calls deep take `~` of a large array, for which numpy looks back
+#: up the stack, once their caller's stack has held digits over their first frame.
+_LOOKS_BACK = """
+import ctypes
+import numpy as np
+from kvdbclient import overlap
+
+marks, libc = np.zeros(1 << 19, dtype=bool), ctypes.CDLL(None)
+
+def through(calls, function):
+    if calls == 0:
+        return function()
+    return next(map(lambda _: through(calls - 1, function), (0,)))
+
+def looks_back():
+    overlap._running().give_way()
+    return bool((~(marks | marks)).all())
+
+for deep in range(1, 9):
+    for over in range(deep):
+        begun = through(deep, lambda: overlap.beside(looks_back))
+        through(over, lambda: libc.snprintf(None, 0, b"%.990d", 1))
+        assert begun.result()
+"""
+
+
+def test_numpy_s_look_back_stays_within_a_function_beside_another():
+    """Where it leaves the function's own frames it takes the digits for an address, and
+    the process ends."""
+    run_apart(_LOOKS_BACK)
+
+
 def test_together_gives_each_function_s_own_value_in_order(turns):
     log = _Log()
     functions = [log.reader("a", 3), log.reader("b", 0), log.reader("c", 1)]
