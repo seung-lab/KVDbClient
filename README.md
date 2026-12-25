@@ -110,6 +110,9 @@ unless the client is made with another. `renew_lock` and `renew_lock_by_row_key`
 anew, and the `_indefinitely` forms last until they are unlocked. The storage server's clock stamps
 a lock; whether it has expired is judged by the clock of the process that asks for it.
 
+`lock_root_indefinitely(..., leased=True)` locks a root only for the operation whose `lock_root` lock
+is the root's newest, so whoever lost the root meanwhile, even for a moment, is refused.
+
 ### Root extension
 
 `client.root_ext` answers root queries (`get_root(s)`, `get_parent(s)`, `is_latest_roots`) straight

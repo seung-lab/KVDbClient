@@ -227,6 +227,23 @@ def get_indefinite_root_lock_filter(lock_column) -> ConditionalRowFilter:
     return _refused_or_superseded(get_indefinite_row_key_lock_filter(lock_column))
 
 
+def get_leased_root_lock_filter(
+    lock_column, operation_id: np.uint64, indefinite_lock_column
+) -> ConditionalRowFilter:
+    """
+    `get_indefinite_root_lock_filter`, matching too unless the root's newest temporal
+    lock, expired or not, is `operation_id`'s: another took the root since, or it was
+    never locked.
+    """
+    return ConditionalRowFilter(
+        predicate_filter=get_held_lock_filter(lock_column, operation_id),
+        true_filter=RowFilterUnion(
+            [_exact_column_filter(indefinite_lock_column), _new_parent_filter()]
+        ),
+        false_filter=PassAllFilter(True),
+    )
+
+
 def get_indefinite_row_key_lock_filter(lock_column) -> ColumnRangeFilter:
     """Acquire-side filter for an indefinite row-key lock.
 
