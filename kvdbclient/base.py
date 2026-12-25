@@ -1026,6 +1026,8 @@ class ClientWithIDGen(SimpleClient):
         return chunk_id | basetypes.SEGMENT_ID.type(value)
 
     def create_operation_id(self):
+        """The ID of a new operation, given to no other, and below every node's: the rows
+        of both are keyed by their IDs. IDs of operations are in no order to rely on."""
         return self._get_ids_range(attributes.OperationLogs.key, 1)[1]
 
     def get_max_operation_id(self):
