@@ -1,15 +1,18 @@
 # pylint: disable=missing-docstring
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
 
 from kvdbclient import attributes
 from kvdbclient import exceptions
+from kvdbclient.base import SharedCell
 from kvdbclient.serializers import serialize_uint64
 
 from helpers import CHILD
 from helpers import node_ids
+from helpers import raise_backend_error
 from helpers import write_node
 from helpers import write_nodes
 
@@ -71,6 +74,70 @@ class TestWrite:
         with pytest.raises(exceptions.LockingError):
             client.write([row], root_ids=[root], operation_id=np.uint64(999))
         assert client.read_node(NODE) == {}
+
+
+class TestSharedCell:
+    """Rows of one array that writers of one time each add to one cell."""
+
+    COLUMN = attributes.Connectivity.FakeEdges
+    LATER = LATE + timedelta(milliseconds=1)
+
+    def _shared(self, *pairs) -> SharedCell:
+        row_key = serialize_uint64(NODE)
+        return SharedCell(row_key, self.COLUMN, node_ids(*pairs), LATE)
+
+    def _held(self, client) -> dict[datetime, list]:
+        cells = client.read_node(NODE, properties=self.COLUMN)
+        return {cell.timestamp: cell.value.tolist() for cell in cells}
+
+    def test_the_rows_of_each_writer_stay_beside_a_cell_of_another_time(self, client):
+        write_node(client, NODE, {self.COLUMN: node_ids([9, 9])}, self.LATER)
+        client.write([self._shared([1, 2])])
+        client.write([self._shared([3, 4], [5, 6])])
+        assert self._held(client) == {
+            LATE: [[3, 4], [5, 6], [1, 2]],
+            self.LATER: [[9, 9]],
+        }
+
+    def test_rows_that_are_there_are_not_added_again(self, client):
+        for pairs in ([[1, 2]], [[3, 4]], [[1, 2]], [[3, 4], [5, 6]]):
+            client.write([self._shared(*pairs)])
+        assert self._held(client) == {LATE: [[5, 6], [3, 4], [1, 2]]}
+
+    def test_many_writers_at_once_lose_no_row(self, client):
+        """Whatever the row that a cell opens with is, one of bytes 0xff alone too."""
+        pairs = [*([at, at + 230] for at in range(1, 41)), [2**64 - 1, 2**64 - 1]]
+        with ThreadPoolExecutor(20) as pool:
+            list(pool.map(lambda pair: client.write([self._shared(pair)]), pairs))
+        assert sorted(self._held(client)[LATE]) == pairs
+
+    def test_a_cell_may_be_larger_than_a_filter(self, client):
+        """Bigtable refuses a filter of over 20 KB."""
+        pairs = [[at, at] for at in range(1, 2001)]
+        client.write([self._shared(*pairs)])
+        client.write([self._shared([1, 2])])
+        assert self._held(client) == {LATE: [[1, 2], *pairs]}
+
+    @pytest.mark.parametrize(
+        "column",
+        [attributes.Hierarchy.Parent, attributes.Connectivity.AtomicCrossChunkEdge[0]],
+        ids=["one value", "compressed"],
+    )
+    def test_a_column_that_packs_its_rows_is_refused(self, client, column):
+        with pytest.raises(TypeError, match="does not store rows as they are"):
+            client.write([self._shared([1, 2])._replace(column=column)])
+        assert client.read_node(NODE) == {}
+
+    def test_is_written_beside_the_other_rows_of_its_write(self, client):
+        row = client.mutate_row(serialize_uint64(NODE), {CHILD: node_ids(1)})
+        client.write([row, self._shared([1, 2])])
+        assert client.read_node(NODE, properties=CHILD)[0].value.tolist() == [1]
+        assert self._held(client) == {LATE: [[1, 2]]}
+
+    def test_one_that_cannot_be_written_fails_the_write(self, client, monkeypatch):
+        monkeypatch.setattr(client, "_add_to_cell", raise_backend_error)
+        with pytest.raises(RuntimeError, match="backend down"):
+            client.write([self._shared([1, 2])])
 
 
 class TestDelete:

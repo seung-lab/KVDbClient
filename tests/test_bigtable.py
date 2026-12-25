@@ -7,9 +7,11 @@ import threading
 import uuid
 from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 
 import numpy as np
 import pytest
+from google.api_core.exceptions import ServiceUnavailable
 from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
@@ -18,7 +20,9 @@ from google.oauth2.credentials import Credentials
 
 from kvdbclient import attributes
 from kvdbclient.base import ColumnFamilyConfig
+from kvdbclient.base import SharedCell
 from kvdbclient.bigtable import client as bigtable_client
+from kvdbclient.serializers import serialize_uint64
 
 from helpers import CHILD
 from helpers import SMALL_BATCH
@@ -46,6 +50,25 @@ def test_an_empty_column_filter_raises(client):
     write_node(client, 100, {CHILD: node_ids(10)})
     with pytest.raises(ValueError, match="Empty column filter"):
         client.read_nodes(node_ids=[np.uint64(100)], properties=[])
+
+
+def test_a_shared_cell_whose_answer_is_lost_is_written_once(client, monkeypatch):
+    """The write can have landed when storage fails the call, and is asked for again."""
+    column = attributes.Connectivity.FakeEdges
+    when = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    row_key = serialize_uint64(np.uint64(100))
+    set_if, failures = client._check_and_mutate, [ServiceUnavailable("no answer")]
+
+    def answer_lost(*asked, **named):
+        matched = set_if(*asked, **named)
+        if failures:
+            raise failures.pop()
+        return matched
+
+    monkeypatch.setattr(client, "_check_and_mutate", answer_lost)
+    client.write([SharedCell(row_key, column, node_ids([1, 2]), when)])
+    (cell,) = client.read_node(np.uint64(100), properties=column)
+    assert cell.value.tolist() == [[1, 2]] and not failures
 
 
 def test_ids_holding_a_value_are_found_by_a_filter_at_the_server(client, monkeypatch):

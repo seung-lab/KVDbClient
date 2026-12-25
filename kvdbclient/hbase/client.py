@@ -1,6 +1,8 @@
 # pylint: disable=invalid-name, missing-docstring, line-too-long, too-many-arguments
 
 import logging
+import secrets
+import time
 import typing
 import struct
 from datetime import datetime, timedelta, timezone
@@ -24,6 +26,7 @@ from ..base import (
     LegacyRow,
     LegacyRows,
     OperationLogger,
+    SharedCell,
     WholeRow,
     column_view,
     deserialize_cells,
@@ -34,6 +37,9 @@ from .. import attributes
 from .. import exceptions
 from ..serializers import serialize_uint64
 from ..utils import get_compatible_time_range
+
+#: Between two tries for the lock of a row whose shared cell another writer adds to.
+_SHARED_WAIT_S = 0.02
 
 
 class HBaseMutation:
@@ -148,6 +154,40 @@ class Client(ClientWithIDGen, OperationLogger):
             block = rows_list[i : i + block_size]
             body = hbase_utils.build_cellset_json(block)
             self._put_rows_with_retry(body, slow_retry=slow_retry)
+
+    def _add_to_cell(self, cell: SharedCell) -> None:
+        """
+        HBase REST check-and-put sees a column's newest cell alone, whatever its time, so
+        this reads under the row's lock and writes only while that is still its own.
+        """
+        while not self._add_under_lock(cell, np.uint64(secrets.randbits(63))):
+            time.sleep(_SHARED_WAIT_S)
+
+    def _add_under_lock(self, cell: SharedCell, holder: np.uint64) -> bool:
+        """`_add_to_cell` once; False when another held the row's lock, or took it over
+        before the write."""
+        if not self.lock_by_row_key(cell.row_key, holder):
+            return False
+        try:
+            rows = self._fetch_rows_by_keys(
+                [cell.row_key],
+                hbase_utils.build_column_specs(cell.column),
+                start_time=cell.time_stamp,
+                end_time=cell.time_stamp,
+                end_time_inclusive=True,
+                single_column=True,
+            )
+            held = rows[cell.row_key][0].value if rows else None
+            value = cell.joined(held)
+            if value == held:
+                return True
+            col_spec = hbase_utils.build_column_spec(cell.column)
+            added = hbase_utils.build_cell(col_spec, value, cell.time_stamp)
+            lock = attributes.Concurrency.Lock
+            mine = lock.serialize(holder)
+            return self._check_and_put(cell.row_key, lock, mine, mine, added)
+        finally:
+            self.unlock_by_row_key(cell.row_key, holder)
 
     @retry(
         retry=retry_if_exception_type((requests.ConnectionError, requests.Timeout)),
@@ -507,14 +547,16 @@ class Client(ClientWithIDGen, OperationLogger):
         column: attributes._Attribute,
         check_value: bytes | None,
         put_value: bytes,
+        *beside: dict[str, object],
     ) -> bool:
-        """Puts `put_value` in `column` if its cell holds `check_value`.
+        """Puts `put_value` in `column` if its cell holds `check_value`, and with it the
+        cells `beside` in the row.
 
         A `check_value` of None requires the cell to be absent. The put carries no
         timestamp, so the server stamps the cell from its own clock.
         """
         col_spec = hbase_utils.build_column_spec(column)
-        cells = [hbase_utils.build_cell(col_spec, put_value)]
+        cells = [hbase_utils.build_cell(col_spec, put_value), *beside]
         if check_value is not None:
             cells.insert(0, hbase_utils.build_cell(col_spec, check_value))
         return self._check(row_key, col_spec, "put", cells)

@@ -62,6 +62,24 @@ def get_exact_value_filter(column: attributes._Attribute, value) -> RowFilterCha
     return RowFilterChain([in_column, CellsColumnLimitFilter(1), holding])
 
 
+def get_cell_filter(
+    column: attributes._Attribute, time_stamp: datetime
+) -> RowFilterChain:
+    """Keeps `column`'s cell of `time_stamp` alone."""
+    at = _get_time_range_filter(time_stamp, time_stamp, end_inclusive=True)
+    return RowFilterChain([_exact_column_filter(column), at])
+
+
+def get_opening_filter(opening: bytes) -> ValueRangeFilter:
+    """Keeps the cells whose value opens with `opening`, however long it is."""
+    kept = opening.rstrip(b"\xff")
+    if not kept:
+        return ValueRangeFilter(start_value=opening)
+    # The first value that sorts after every one that opens so.
+    end = kept[:-1] + bytes([kept[-1] + 1])
+    return ValueRangeFilter(start_value=opening, end_value=end, inclusive_end=False)
+
+
 def row_to_column_dict(row) -> Dict[attributes._Attribute, list]:
     """Convert a BigtableDataClient Row to {attribute: [BaseCell, ...]} dict."""
     column_dict: Dict[attributes._Attribute, list] = {}
