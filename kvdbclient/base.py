@@ -44,7 +44,7 @@ DEFAULT_COLUMN_FAMILIES = [
     ColumnFamilyConfig("0"),
     ColumnFamilyConfig("1", max_versions=1),
     ColumnFamilyConfig("2"),
-    ColumnFamilyConfig("3", max_age=timedelta(days=365)),
+    ColumnFamilyConfig("3"),
     ColumnFamilyConfig("4"),
 ]
 
