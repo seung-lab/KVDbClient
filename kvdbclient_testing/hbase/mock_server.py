@@ -373,13 +373,13 @@ def _make_handler_class(data: HBaseMockData):
             row_key, check_col_spec, row_cells = self._check_request(parts)
 
             if len(row_cells) >= 2:
-                # First cell is the check cell, second is the put cell
+                # First cell is the check cell, the others are the put cells
                 check_value = _b64dec(row_cells[0]["$"])
-                put_cell = row_cells[1]
+                put_cells = row_cells[1:]
             else:
                 # Single cell: check that column does NOT exist
                 check_value = None
-                put_cell = row_cells[0] if row_cells else None
+                put_cells = row_cells
 
             with data.lock:
                 tbl = data.tables.setdefault(table, {})
@@ -393,8 +393,8 @@ def _make_handler_class(data: HBaseMockData):
                     # Latest value must match
                     return self._send(304)
 
-                if put_cell:
-                    _RestCell.parse(put_cell).put_into(tbl.setdefault(row_key, {}))
+                for cell in put_cells:
+                    _RestCell.parse(cell).put_into(tbl.setdefault(row_key, {}))
 
             return self._send()
 

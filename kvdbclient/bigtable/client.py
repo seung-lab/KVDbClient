@@ -26,8 +26,13 @@ from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
 from google.cloud.bigtable.data.row_filters import RowFilter
+from google.cloud.bigtable.data.row_filters import RowFilterChain
 from google.api_core.exceptions import DeadlineExceeded
 from google.api_core.exceptions import ServiceUnavailable
+from tenacity import retry
+from tenacity import retry_if_exception_type
+from tenacity import stop_after_attempt
+from tenacity import wait_exponential
 
 from . import utils
 from . import BigTableConfig
@@ -38,6 +43,7 @@ from ..base import ColumnFamilyConfig
 from ..base import LegacyRow
 from ..base import LegacyRows
 from ..base import OperationLogger
+from ..base import SharedCell
 from ..base import WholeRow
 from ..base import _rowdecode
 from ..base import column_view
@@ -332,6 +338,31 @@ class Client(ClientWithIDGen, OperationLogger):
             operation_timeout=CHECK_AND_MUTATE_TIMEOUT_S,
             **case_mutations,
         )
+
+    # Safe to run again when an answer was lost: rows that landed are not added twice.
+    @retry(
+        retry=retry_if_exception_type((DeadlineExceeded, ServiceUnavailable)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=0.1, max=2),
+        reraise=True,
+    )
+    def _add_to_cell(self, cell: SharedCell) -> None:
+        at, held = _datetime_to_micros(cell.time_stamp), None
+        in_cell = utils.get_cell_filter(cell.column, cell.time_stamp)
+        while (value := cell.joined(held)) != held:
+            mutation = SetCell(cell.column.family_id, cell.column.key, value, at)
+            # Written where no cell is, or over the one that was read: when another wrote
+            # first, neither is so any more.
+            if held is None:
+                asked = {"predicate": in_cell, "false_case_mutations": mutation}
+            else:
+                opens = utils.get_opening_filter(held[: cell.width])
+                as_read = RowFilterChain([in_cell, opens])
+                asked = {"predicate": as_read, "true_case_mutations": mutation}
+            if self._check_and_mutate(cell.row_key, **asked) == (held is not None):
+                return
+            row = self._table.read_row(cell.row_key, row_filter=in_cell)
+            held = None if row is None else row.cells[0].value
 
     def _set_lock_unless(
         self,

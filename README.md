@@ -61,6 +61,10 @@ newest.timestamp  # when it was written
 
 The backend is selected by passing a name to `get_client_class()` (its config class via `get_config_class()`); `available_backends()` lists the registered names. Alternatively, `get_default_client_info()` reads configuration from environment variables automatically.
 
+A cell is one row, column and time, so of two plain writes of it the later one stays. Where writers
+that hold no lock in common can write a cell at one time, each hands `write` its rows of the array as
+a `SharedCell` in place of a `mutate_row`, and all of them stay.
+
 ### Overlapping reads
 
 `kvdbclient.overlap` runs functions that read through a client beside each other, all on the calling

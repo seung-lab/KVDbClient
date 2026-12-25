@@ -67,6 +67,44 @@ def shard_segment_id(value, shard):
     return value * np.uint64(COUNTER_SHARDS) + shard
 
 
+class SharedCell(typing.NamedTuple):
+    """
+    Rows of an array for the cell of one time that others may write at that time too, such
+    as edits of different objects on a row they share: `write` adds them to those the cell
+    holds, where a row of `mutate_row` would take its place. The column stores rows of one
+    width as they are, and no empty array.
+    """
+
+    row_key: bytes
+    column: attributes._Attribute
+    value: np.ndarray
+    time_stamp: datetime
+
+    @property
+    def width(self) -> int:
+        """The bytes one row takes in storage."""
+        _, frame, layout = self.column.serializer.reader()
+        if frame is not None or layout is None or layout.single:
+            raise TypeError(f"{self.column.key} does not store rows as they are")
+        return layout.stride
+
+    def joined(self, held: typing.Optional[bytes]) -> typing.Optional[bytes]:
+        """
+        What the cell is to hold, `held` being what it holds and None no cell: its rows
+        that are not there yet, then `held`. So a cell that opens with the row it opened
+        with was not written since, as that row was new to the cell with its last write.
+        """
+        there = self._rows(held or b"")
+        own = dict.fromkeys(self._rows(self.column.serialize(self.value)))
+        for row in there:
+            own.pop(row, None)
+        return b"".join([*own, *there]) if own else held
+
+    def _rows(self, stored: bytes) -> list[bytes]:
+        width = self.width
+        return [stored[at : at + width] for at in range(0, len(stored), width)]
+
+
 class Cell:
     """One stored value and its timestamp, as every backend's reads give it.
 
@@ -486,7 +524,7 @@ class SimpleClient(ABC):
     def write(
         self, rows, root_ids=None, operation_id=None, slow_retry=True, block_size=2000
     ):
-        """Write a list of mutated rows in bulk."""
+        """Write a list of mutated rows in bulk, and beside it each `SharedCell` in it."""
         if root_ids is not None and operation_id is not None:
             if isinstance(root_ids, int):
                 root_ids = [root_ids]
@@ -494,11 +532,28 @@ class SimpleClient(ABC):
                 raise exceptions.LockingError(
                     f"Root lock renewal failed: operation {operation_id}"
                 )
-        self._write_rows(rows, slow_retry=slow_retry, block_size=block_size)
+        rows = list(rows)
+        shared = [row for row in rows if isinstance(row, SharedCell)]
+        if not shared:
+            self._write_rows(rows, slow_retry=slow_retry, block_size=block_size)
+            return
+        rows = [row for row in rows if not isinstance(row, SharedCell)]
+        calls = [(self._write_rows, rows, slow_retry, block_size)]
+        calls += [(self._add_to_cell, cell) for cell in shared]
+        for outcome in fan_out(
+            lambda write, *asked: write(*asked), calls, LOCK_WORKERS
+        ):
+            if outcome.error is not None:
+                raise outcome.error
 
     @abstractmethod
     def _write_rows(self, rows, slow_retry=True, block_size=2000):
         """Backend-specific bulk write implementation."""
+
+    @abstractmethod
+    def _add_to_cell(self, cell: SharedCell) -> None:
+        """Writes `cell`'s rows beside those its cell holds, which stay whoever else
+        writes there meanwhile."""
 
     @abstractmethod
     def lock_root(self, node_id, operation_id):
