@@ -148,6 +148,10 @@ STREAMS = {
         response(cell(b"a", CHILD, _EMPTY), cell(b"", USER, "", commit=True)),
         response(chunk(b"b", CHILD, b"", T1, commit_row=True)),
     ],
+    "an empty packed value, then one larger than the two packed": [
+        response(cell(b"a", CHILD, _EMPTY, commit=True)),
+        response(cell(b"b", CHILD, _BIG, commit=True)),
+    ],
     "a packed frame without its size, and a raw value in a packed column": [
         response(
             chunk(b"a", CHILD, _NO_SIZE, T1),
