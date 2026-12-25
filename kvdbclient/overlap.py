@@ -19,6 +19,7 @@ is asked: the same answers with no overlap.
 """
 
 import contextvars
+import functools
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -28,6 +29,10 @@ try:
     import greenlet
 except ImportError:
     greenlet = None
+
+#: How many C frames numpy looks back at from an operation on large arrays, to see
+#: whether it may write the result into one of them.
+_LOOKED_BACK = 10
 
 
 class _Thread(threading.local):
@@ -47,6 +52,15 @@ def begun() -> list["Begun"]:
 def _me() -> object:
     """The greenlet that runs, None with no `greenlet`."""
     return None if greenlet is None else greenlet.getcurrent()
+
+
+def _below(function: Callable[[], object], calls: int = _LOOKED_BACK) -> object:
+    """
+    What `function` returns, called so many calls through C below this one, each a C frame
+    at least. Over a greenlet's first frame lies whatever its thread has left there since
+    it began, and a look back that meets it can end the process.
+    """
+    return functools.partial(_below, function, calls - 1)() if calls else function()
 
 
 def lost() -> float:
@@ -77,7 +91,7 @@ class Begun:
         self._error: Exception | None = RuntimeError("closed before its end")
         self._turns = None
         if greenlet is not None:
-            self._turns = greenlet.greenlet(self._run)
+            self._turns = greenlet.greenlet(functools.partial(_below, self._run))
             self._turns.gr_context = contextvars.copy_context()
             begun().append(self)
             self.go_on()
