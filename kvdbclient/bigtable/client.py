@@ -386,10 +386,15 @@ class Client(ClientWithIDGen, OperationLogger):
         )
 
     def lock_root_indefinitely(
-        self, root_id: np.uint64, operation_id: np.uint64
+        self, root_id: np.uint64, operation_id: np.uint64, leased: bool = False
     ) -> bool:
         lock_column = attributes.Concurrency.IndefiniteLock
-        filter_ = utils.get_indefinite_root_lock_filter(lock_column)
+        if leased:
+            filter_ = utils.get_leased_root_lock_filter(
+                attributes.Concurrency.Lock, operation_id, lock_column
+            )
+        else:
+            filter_ = utils.get_indefinite_root_lock_filter(lock_column)
         return self._lock_root_unless(
             root_id, filter_, lock_column, operation_id, "Indefinitely locked"
         )

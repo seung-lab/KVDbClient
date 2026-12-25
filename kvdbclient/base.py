@@ -6,6 +6,7 @@ from abc import ABC
 from abc import abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -504,8 +505,12 @@ class SimpleClient(ABC):
         """Locks root node with operation_id to prevent race conditions."""
 
     @abstractmethod
-    def lock_root_indefinitely(self, node_id, operation_id):
-        """Locks root node with operation_id until it is unlocked; it never expires."""
+    def lock_root_indefinitely(self, node_id, operation_id, leased: bool = False):
+        """
+        Locks root node with operation_id until it is unlocked; it never expires. With
+        `leased`, only while the root's newest `lock_root` lock is operation_id's, expired
+        or not: once another took the root, even for a moment, it is refused.
+        """
 
     def unlock_root(self, root_id: np.uint64, operation_id: np.uint64):
         """Unlocks root node that is locked with operation_id."""
@@ -916,11 +921,13 @@ class SimpleClient(ABC):
         root_ids: typing.Sequence[np.uint64],
         operation_id: np.uint64,
         future_root_ids_d: dict[np.uint64, np.ndarray],
+        leased: bool = False,
     ) -> typing.Tuple[bool, typing.Iterable, typing.Iterable]:
+        """`lock_root_indefinitely` for each of `root_ids`, or for none of them."""
         root_ids = _with_future_roots(root_ids, future_root_ids_d.get)
         locked = _lock_each(
             self.logger,
-            self.lock_root_indefinitely,
+            partial(self.lock_root_indefinitely, leased=leased),
             self.unlock_indefinitely_locked_root,
             root_ids,
             operation_id,

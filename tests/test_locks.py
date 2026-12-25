@@ -7,9 +7,11 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
+from helpers import CHILD
 from helpers import no_future
 from helpers import node_ids
 from helpers import raise_backend_error
+from helpers import write_node
 
 ROOT, OTHER_ROOT = np.uint64(100), np.uint64(200)
 ROOTS = [ROOT, OTHER_ROOT]
@@ -86,6 +88,43 @@ class TestIndefiniteRootLock:
         client.lock_root_indefinitely(ROOT, OP)
         client.lock_root_indefinitely(ROOT, OTHER_OP)
         assert "Indefinitely locked operation ids" in caplog.text
+
+    @pytest.mark.parametrize(
+        "before, given",
+        [
+            ("nobody locked it", False),
+            ("another holds it", False),
+            ("it holds it", True),
+            ("its lock expired", True),
+            ("another took it since", False),
+            ("another took it since and let go", False),
+        ],
+    )
+    def test_with_leased_only_the_holder_of_the_newest_lock_gets_it(
+        self, client_short_expiry, before, given
+    ):
+        client = client_short_expiry
+        # A root has children, whoever holds it.
+        write_node(client, ROOT, {CHILD: node_ids(10)})
+        if before == "another holds it":
+            client.lock_root(ROOT, OTHER_OP)
+        elif before != "nobody locked it":
+            assert client.lock_root(ROOT, OP)
+        if before == "its lock expired" or "since" in before:
+            time.sleep(client._lock_expiry.total_seconds() + 0.1)
+        if "since" in before:
+            assert client.lock_root(ROOT, OTHER_OP)
+        if before.endswith("let go"):
+            client.unlock_root(ROOT, OTHER_OP)
+        assert client.lock_root_indefinitely(ROOT, OP, leased=True) is given
+        # Refused, it leaves nothing behind.
+        assert client.lock_root_indefinitely(ROOT, OTHER_OP) is not given
+
+    def test_with_leased_a_lock_it_holds_for_good_is_refused_as_ever(self, client):
+        write_node(client, ROOT, {CHILD: node_ids(10)})
+        client.lock_root(ROOT, OP)
+        assert client.lock_root_indefinitely(ROOT, OP, leased=True) is True
+        assert client.lock_root_indefinitely(ROOT, OP, leased=True) is False
 
 
 class TestRowKeyLock:
@@ -185,6 +224,16 @@ class TestLockRootsIndefinitely:
         success, _, failed = client.lock_roots_indefinitely(ROOTS, OP, no_future(ROOTS))
         assert success is False
         assert failed == [OTHER_ROOT]
+        assert client.lock_root_indefinitely(ROOT, OTHER_OP) is True
+
+    def test_with_leased_one_another_took_refuses_them_all(self, client):
+        for root, holder in ((ROOT, OP), (OTHER_ROOT, OTHER_OP)):
+            write_node(client, root, {CHILD: node_ids(10)})
+            client.lock_root(root, holder)
+        success, _, failed = client.lock_roots_indefinitely(
+            ROOTS, OP, no_future(ROOTS), leased=True
+        )
+        assert success is False and failed == [OTHER_ROOT]
         assert client.lock_root_indefinitely(ROOT, OTHER_OP) is True
 
 

@@ -212,11 +212,21 @@ class Client(ClientWithIDGen, OperationLogger):
         )
 
     def lock_root_indefinitely(
-        self, root_id: np.uint64, operation_id: np.uint64
+        self, root_id: np.uint64, operation_id: np.uint64, leased: bool = False
     ) -> bool:
+        """
+        HBase REST check-and-put checks one column, so with `leased` the lock is set
+        first, which keeps others from the root, and let go of if the lease is another's.
+        """
         row_key = serialize_uint64(root_id)
         if self.lock_by_row_key_indefinitely(row_key, operation_id):
-            return True
+            if not leased:
+                return True
+            lease = self._read_byte_row(row_key, columns=attributes.Concurrency.Lock)
+            if lease and lease[0].value == operation_id:
+                return True
+            self.unlock_indefinitely_locked_by_row_key(row_key, operation_id)
+            return False
         if self.logger.isEnabledFor(logging.DEBUG):
             lock_column = attributes.Concurrency.IndefiniteLock
             cells = self._read_byte_row(row_key, columns=lock_column)
