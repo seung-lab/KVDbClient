@@ -332,6 +332,22 @@ class OperationLogs:
         key=b"operation_ts", family_id="0", serializer=serializers.Pickle()
     )
 
+    # Of an operation that makes several merges as one edit: theirs, in the order they
+    # count in. Each of theirs names it in `CombinedOperationID`.
+    IndividualOperationIDs = _Attribute(
+        key=b"individual_operation_ids",
+        family_id="2",
+        serializer=serializers.NumPyArray(dtype=basetypes.OPERATION_ID),
+    )
+
+    # Of a merge made with others as one edit: the operation that made them all, whose
+    # row holds what came of it.
+    CombinedOperationID = _Attribute(
+        key=b"combined_operation_id",
+        family_id="2",
+        serializer=serializers.UInt64String(),
+    )
+
     # L2 chunk IDs the op acquired an indefinite lock on. Written when
     # `IndefiniteL2ChunkLock.__enter__` takes the lock; cleared on clean
     # `__exit__`. Persists through a worker crash, giving the operator
@@ -389,6 +405,8 @@ class OperationLogs:
             OperationLogs.Status,
             OperationLogs.OperationException,
             OperationLogs.OperationTimeStamp,
+            OperationLogs.IndividualOperationIDs,
+            OperationLogs.CombinedOperationID,
             OperationLogs.L2ChunkLockScope,
             OperationLogs.StaleCrossEdges,
             OperationLogs.Duration,

@@ -85,6 +85,8 @@ class TestOperationLogs:
             OperationLogs.AddedEdge,
             OperationLogs.Status,
             OperationLogs.OperationTimeStamp,
+            OperationLogs.IndividualOperationIDs,
+            OperationLogs.CombinedOperationID,
             OperationLogs.L2ChunkLockScope,
             OperationLogs.StaleCrossEdges,
             OperationLogs.Duration,
@@ -108,6 +110,16 @@ class TestOperationLogs:
         assert from_key("0", key) is column
         assert column.serialize(took) == OperationLogs.Duration.serialize(took)
         assert column.deserialize(column.serialize(took)) == took
+
+    def test_merges_made_as_one_edit_and_the_operation_that_made_them_read_back(self):
+        # The order of the merges is the one they count in.
+        merges, combined = np.array([8610004, 8610001], np.uint64), np.uint64(8610012)
+        listed = OperationLogs.IndividualOperationIDs
+        assert from_key("2", b"individual_operation_ids") is listed
+        assert listed.deserialize(listed.serialize(merges)).tolist() == merges.tolist()
+        named = OperationLogs.CombinedOperationID
+        assert from_key("2", b"combined_operation_id") is named
+        assert named.deserialize(named.serialize(combined)) == combined
 
     def test_the_stale_cross_edges_flag_reads_back_set(self):
         flag = OperationLogs.StaleCrossEdges
