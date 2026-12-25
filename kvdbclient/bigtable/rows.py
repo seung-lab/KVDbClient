@@ -48,8 +48,8 @@ if not hasattr(zstd, "BufferWithSegmentsCollection"):
 LEAST_KEYS = 30
 IN_FLIGHT = 8
 
-# zstandard 0.25.0's multi_decompress_to_buffer frees its output twice when
-# every frame it is given is empty; a non-empty frame after them avoids that.
+# zstandard 0.25.0's multi_decompress_to_buffer frees its output twice when the frames
+# it has read are all empty as it ends or needs more room: one that is not comes first.
 _PAD = zstd.ZstdCompressor().compress(b"\0")
 _PAD_FRAMES = zstd.BufferWithSegments(_PAD, struct.pack("=QQ", 0, len(_PAD)))
 
@@ -86,15 +86,16 @@ def _contents(values: bytes, segments: bytes) -> typing.Sequence:
     """Each zstd frame's content, a frame an (offset, length) in `segments` of `values`:
     all in one call, or one by one as `deserialize` does when one cannot be read so."""
     frames = zstd.BufferWithSegmentsCollection(
-        zstd.BufferWithSegments(values, segments), _PAD_FRAMES
+        _PAD_FRAMES, zstd.BufferWithSegments(values, segments)
     )
     try:
-        return zstd.ZstdDecompressor().multi_decompress_to_buffer(frames)
+        contents = zstd.ZstdDecompressor().multi_decompress_to_buffer(frames)
     except (zstd.ZstdError, ValueError):
         return [
             zstd.ZstdDecompressor().decompressobj().decompress(values[at : at + size])
             for at, size in struct.iter_unpack("=QQ", segments)
         ]
+    return list(contents)[1:]
 
 
 def _as_the_library(error: Exception) -> Exception:
