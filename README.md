@@ -1,45 +1,43 @@
+# KVDbClient
+
+[![PyPI](https://img.shields.io/pypi/v/kvdbclient.svg)](https://pypi.org/project/kvdbclient/)
 [![codecov](https://codecov.io/gh/seung-lab/KVDbClient/graph/badge.svg)](https://app.codecov.io/gh/seung-lab/KVDbClient)
 
-A Python client library providing a unified interface for key-value database backends. Currently supports Google Cloud BigTable and Apache HBase.
+This package keeps a graph in a table. It reads and writes the rows behind [PyChunkedGraph](https://github.com/CAVEconnectome/PyChunkedGraph), in Google Cloud Bigtable or in Apache HBase.
 
-Built for:
+[What is this for](#what-is-this-for) · [Which words mean what](#which-words-mean-what) · [How is it installed](#how-is-it-installed) · [How is it used](#how-is-it-used) · [What else can it do](#what-else-can-it-do) · [What if something goes wrong](#what-if-something-goes-wrong) · [What always holds](#what-always-holds) · [How is a version released](#how-is-a-version-released) · [What to read next](#what-to-read-next)
 
-- Node read/write operations with automatic serialization
-- Concurrency control via row-level locking
-- Atomic unique ID generation
-- Operation logging and auditing
-- Configurable column families with per-attribute serializers (NumPy arrays, JSON, Pickle, strings)
-- Reads that overlap their waits for storage, and a read cache for one run, both opt-in
+### What is this for
+- A graph is kept as a table: a row for each of its parts, and in it a value for each thing known of that part, such as its children, with the time it was written.
+- A store of such rows knows only bytes. This package turns numbers, arrays, JSON and Python objects into bytes and back.
+- It adds what many people editing one graph at once need: locks on rows, IDs that no two writers share, and a log of every edit.
+- A program written with it runs on either store, so a graph can live in Google's cloud or on machines of your own.
 
-## Installation
+### Which words mean what
+| word | meaning |
+|---|---|
+| backend | the store behind a table: Bigtable or HBase |
+| row | everything kept of one part of a graph, under its ID |
+| column | one kind of thing known of a row, such as a part's children |
+| cell | the value of one row and column written at one time; older cells stay, so a table can be read as it was |
+| operation | one edit of a graph, by its number: a lock is held for one, and the log has a row for each |
 
-Needs Python 3.13 or later.
+### How is it installed
+It needs Python 3.13 or later.
 
 ```bash
 pip install kvdbclient
 ```
 
-| extra | installs | used by |
-|---|---|---|
-| `kvdbclient[overlap]` | `greenlet` | [overlapping reads](#overlapping-reads) |
-| `kvdbclient[extensions]` | `tensorstore` | the [root extension](#root-extension), where PyChunkedGraph is not installed |
+| extra | what it is for |
+|---|---|
+| `kvdbclient[overlap]` | [reading several things at once](#read-several-things-at-once) |
+| `kvdbclient[extensions]` | [finding roots without the server](#find-roots-without-the-server), where PyChunkedGraph is not installed |
 
-BigTable rows are decoded by a C extension. PyPI has a wheel with it for Python 3.14 on x86-64
-Linux; for anything else `pip` compiles it, which needs a C compiler. Without one the package still
-installs, and BigTable reads go through Google's library alone: the same rows, more slowly.
-`python -c "import kvdbclient._rowdecode"` fails where the extension is missing.
+- Rows of Bigtable are read by a part written in C. It comes ready-made for Python 3.14 on x86-64 Linux; elsewhere `pip` compiles it, which takes a C compiler.
+- Without that part the package still installs and reads the same rows, only more slowly. `python -c "import kvdbclient._rowdecode"` fails where it is missing.
 
-For development:
-
-```bash
-git clone https://github.com/seung-lab/KVDbClient.git
-cd KVDbClient
-pip install -r requirements-dev.txt
-pip install -e .  # compiles kvdbclient/_rowdecode.c: run it again after changing that file
-```
-
-## Usage
-
+### How is it used
 ```python
 import numpy as np
 
@@ -59,17 +57,26 @@ newest.value      # array([1, 2], dtype=uint64)
 newest.timestamp  # when it was written
 ```
 
-The backend is selected by passing a name to `get_client_class()` (its config class via `get_config_class()`); `available_backends()` lists the registered names. Alternatively, `get_default_client_info()` reads configuration from environment variables automatically.
+For HBase it is `"hbase"` and an `HBaseConfig`. A program can also leave both to the environment:
 
-A cell is one row, column and time, so of two plain writes of it the later one stays. Where writers
-that hold no lock in common can write a cell at one time, each hands `write` its rows of the array as
-a `SharedCell` in place of a `mutate_row`, and all of them stay.
+```python
+from kvdbclient import get_client_class, get_default_client_info
 
-### Overlapping reads
+info = get_default_client_info()
+client = get_client_class(info.TYPE)("my_table", info.CONFIG)
+```
 
-`kvdbclient.overlap` runs functions that read through a client beside each other, all on the calling
-thread. Each gives way once `read_nodes`, or a read built on it, has sent its requests, and goes on
-when its turn comes again, so their waits for storage overlap:
+| variable | meaning |
+|---|---|
+| `PCG_BACKEND_TYPE` | `bigtable`, unless set, or `hbase` |
+| `BIGTABLE_PROJECT`, `BIGTABLE_INSTANCE` | the Google Cloud project and the Bigtable instance |
+| `HBASE_REST_URL` | the address of HBase's REST server |
+
+- A read of many IDs goes out as several requests. `MAX_ROW_KEY_COUNT`, a field of both configs, is the most IDs one of them asks for: 500 on Bigtable and 1,000 on HBase, unless set.
+
+### What else can it do
+#### Read several things at once
+Most of a read is waiting for the store. Functions run beside each other wait at the same time, on one thread:
 
 ```python
 from kvdbclient import overlap
@@ -84,16 +91,11 @@ with overlap.beside(lambda: client.read_nodes(node_ids=[node], properties=Hierar
     children = begun.result()
 ```
 
-No two compute at once, so they need no lock, but none may read what another writes. Without the
-`overlap` extra, on HBase, or without the C extension, they run one after another and give the same
-answers.
+- No two of them compute at once, so they need no lock among themselves. None may read what another writes.
+- Without the extra, without the part in C, or on HBase, they run one after another and give the same answers.
 
-### Read cache
-
-A client keeps nothing it reads. A `CachedClient` stands in for one through a run that reads the same
-rows again and again, such as one edit under its locks: a read by id that names its columns reads the
-whole row, and later ones are answered from it until the stand-in writes the row. Any other read is
-the client's own.
+#### Read a row only once
+A run that comes back to the same rows again and again, such as one edit, can keep them:
 
 ```python
 from kvdbclient.read_scope import CachedClient
@@ -104,76 +106,57 @@ cached.read_nodes(node_ids=[node], properties=Hierarchy.Parent)  # answered from
 cached.close()  # `client` stays open
 ```
 
-It serves the thread that made it, and what it answers from is as old as the row's first read,
-whatever others wrote since: make one for each run.
+- It answers as of a row's first read, whatever others wrote since, until it writes the row itself. So make one for each run, and use it on the thread that made it.
 
-### Locks
-
-`lock_root` and `lock_by_row_key` lock a row for one operation id, for `lock_expiry`: 3 minutes,
-unless the client is made with another. `renew_lock` and `renew_lock_by_row_key` start that time
-anew, and the `_indefinitely` forms last until they are unlocked. The storage server's clock stamps
-a lock; whether it has expired is judged by the clock of the process that asks for it.
-
-`lock_root_indefinitely(..., leased=True)` locks a root only for the operation whose `lock_root` lock
-is the root's newest, so whoever lost the root meanwhile, even for a moment, is refused.
-
-### Root extension
-
-`client.root_ext` answers root queries (`get_root(s)`, `get_parent(s)`, `is_latest_roots`) straight
-from a graph's table. It is read-only, for admin access that skips the latency of PyChunkedGraph's
-Flask frontend, and it mirrors PyChunkedGraph's rules. PyChunkedGraph itself must never call it.
-
-## Backends
-
-**Google BigTable** — Uses the `google-cloud-bigtable` SDK. Configure with `BigTableConfig` or set `BIGTABLE_PROJECT` and `BIGTABLE_INSTANCE` environment variables. A read of many ids goes out as several requests at once.
-
-**Apache HBase** — Communicates via the HBase REST API using HTTP. Configure with `HBaseConfig` or set the `HBASE_REST_URL` environment variable.
-
-Set `PCG_BACKEND_TYPE` to `bigtable` or `hbase` to control which backend `get_default_client_info()` uses.
-
-`MAX_ROW_KEY_COUNT`, a field of both configs, is the most ids one request asks for: 500 on BigTable and 1000 on HBase, unless set.
-
-### Adding a backend
-
-A backend is a concrete `SimpleClient` subclass that sets `backend_name`, `config_class`, and
-`default_client_info()`; defining the class self-registers it, and a concrete client missing any of
-these fails at import. Its test double lives in the sibling `kvdbclient_testing` package: a
-`BackendHarness` subclass exposed as `harness` at `kvdbclient_testing/<name>/harness.py`.
-`kvdbclient_testing.backends()` discovers it, and a registered backend with no harness is an error.
-Downstream test suites then run against every discovered backend with no change on their side.
-
-## Testing
-
-```bash
-pytest
+#### Lock a row
+```python
+client.lock_root(node, operation_id=5)    # True, or False while another operation holds it
+client.renew_lock(node, operation_id=5)   # its time starts anew
+client.unlock_root(node, operation_id=5)
 ```
 
-Every client test runs on each backend: on HBase against an in-process mock, on BigTable against its
-emulator, the one at `BIGTABLE_EMULATOR_HOST` or else one the suite starts with `gcloud beta
-emulators bigtable`. With neither, the BigTable tests are skipped. The C extension's tests are
-skipped where it is not built, and fail there under `KVDBCLIENT_REQUIRE_NATIVE=1`, as in CI. The
-`Dockerfile` builds an image that has all of it.
+- A lock lasts 3 minutes, unless the client is made with another time. One can also be taken for good, until it is unlocked, so that nobody meets a half-written row.
+- Before it locks for good, an operation can ask that its own lock is still the newest. If it lost the row in between, even for a moment, it is refused.
 
-Test doubles (the bigtable emulator bootstrap and the in-process HBase REST mock) live in the
-`kvdbclient_testing` package — a sibling of `kvdbclient/` that ships in the same wheel but is never
-imported by the runtime library. `kvdbclient_testing.backends()` yields a harness for each available
-backend — start a local instance, hand out its client config, tear down — the discovery API that this
-suite and downstream suites parametrize over.
+#### Write one cell from several places
+- Of two plain writes of one cell the later one stays. Writers that can meet at a cell and hold no lock in common each write a `SharedCell` in its place, and what each of them wrote stays.
 
-## Release
+#### Fork a table
+- A fork starts as another table was at one moment. It holds only what is written to it since, reads everything older from the table it came from, and never changes that one.
+- Forks are for Bigtable alone, for now. PyChunkedGraph makes them.
 
-Published to PyPI by a one-click workflow — no manual tag or version edit.
+#### Find roots without the server
+- `client.root_ext` tells which object a part belongs to, now or at any time, straight from the table. It only reads, and it is for tools that cannot wait for PyChunkedGraph's server.
 
-- **Release:** Actions → **CI** → **Run workflow** → choose `part` (`major`/`minor`/`patch`), or
-  `gh workflow run test.yml -f part=patch`. It computes the next version from the latest `vX.Y.Z`
-  tag, builds it, pushes its tag, and publishes to PyPI (OIDC trusted publishing). A build that
-  fails leaves no tag.
-- **Preview:** `dry-run=true` prints the next version without tagging or publishing.
-- **What it builds:** a wheel with the C extension, for Python 3.14 on x86-64 Linux, and the source
-  archive every other platform installs from.
+### What if something goes wrong
+| what | what comes of it |
+|---|---|
+| a row is locked by another operation | the lock is refused; it can be had once that operation is done or its lock has run out |
+| a program dies while it holds a lock | the lock runs out by itself; one taken for good stays until someone unlocks it |
+| a read of Bigtable fails on the way | it is sent again, by the rules of Google's library |
+| the part in C is missing, or does not fit the installed library of Google | rows are read by that library alone: the same rows, more slowly |
 
-The version is derived from the git tag by `setuptools_scm`; there is no version literal to bump.
+### What always holds
+| what | why |
+|---|---|
+| every backend keeps one contract | a program does not have to know which store it runs on |
+| an ID is given out once, however many ask at a time | two parts of a graph under one ID could not be told apart |
+| a client keeps nothing it reads, unless a run asks for it | another user of the client would be given rows that have changed since |
+| a lock carries the time of the storage server | machines whose clocks differ agree on when it was taken; whether it has run out is still told by the clock of the one that asks |
 
-## License
+### How is a version released
+A version goes to PyPI by one click: Actions → **CI** → **Run workflow** → which part of the version goes up. Or:
 
-MIT
+```bash
+gh workflow run test.yml -f part=patch                   # major, minor or patch
+gh workflow run test.yml -f part=patch -f dry-run=true   # only says what the version would be
+```
+
+- The version is told by the newest tag of this repository, and no file has to be changed. The workflow builds the package, tags it and publishes it. A build that fails leaves no tag.
+- It builds the package with its part in C for Python 3.14 on x86-64 Linux, and the source every other platform installs from.
+
+### What to read next
+- [PyChunkedGraph](https://github.com/CAVEconnectome/PyChunkedGraph), which this package is made for.
+- [CLAUDE.md](https://github.com/seung-lab/KVDbClient/blob/main/CLAUDE.md), for changing this package: where each part is, how a backend is added, and how the tests are run.
+
+The license is MIT.
