@@ -104,6 +104,22 @@ class SharedCell(typing.NamedTuple):
         return [stored[at : at + width] for at in range(0, len(stored), width)]
 
 
+class RowsAlike(typing.NamedTuple):
+    """
+    The same cells for each of many nodes: `write` takes it for so many rows of
+    `mutate_row`, each of which lands or fails by itself, as those do.
+    """
+
+    node_ids: np.ndarray
+    cells: dict[attributes._Attribute, typing.Any]
+    time_stamp: typing.Optional[datetime] = None
+
+    def rows(self, mutate_row) -> list[object]:
+        """Its rows one by one, as `mutate_row`, a client's, gives each."""
+        keys = serialize_uint64_batch(self.node_ids)
+        return [mutate_row(key, self.cells, self.time_stamp) for key in keys]
+
+
 class CounterRow(typing.NamedTuple):
     """The chunk a counter row counts for, and its shard; None for the unsharded row."""
 
@@ -388,7 +404,8 @@ class SimpleClient(ABC):
     def write(
         self, rows, root_ids=None, operation_id=None, slow_retry=True, block_size=2000
     ):
-        """Write a list of mutated rows in bulk, and beside it each `SharedCell` in it."""
+        """Write a list of mutated rows and `RowsAlike` in bulk, and beside it each
+        `SharedCell` in it."""
         if root_ids is not None and operation_id is not None:
             if isinstance(root_ids, int):
                 root_ids = [root_ids]
@@ -410,7 +427,14 @@ class SimpleClient(ABC):
 
     @abstractmethod
     def _write_rows(self, rows, slow_retry=True, block_size=2000):
-        """Backend-specific bulk write implementation."""
+        """Backend-specific bulk write implementation, of rows and `RowsAlike`."""
+
+    def _each_row(self, rows) -> list[object]:
+        """`rows`, each `RowsAlike` among them as rows of its own."""
+        each = []
+        for row in rows:
+            each += row.rows(self.mutate_row) if isinstance(row, RowsAlike) else [row]
+        return each
 
     @abstractmethod
     def _add_to_cell(self, cell: SharedCell) -> None:

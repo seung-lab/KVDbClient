@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from kvdbclient import attributes
+from kvdbclient.base import RowsAlike
 from kvdbclient.base import SharedCell
 from kvdbclient.exceptions import ForkTableError
 from kvdbclient.fork.marker import Hop
@@ -30,8 +31,12 @@ CHUNK = np.uint64(5) << np.uint64(50)
 SHARED = SharedCell(
     serialize_uint64(NODE), attributes.Connectivity.FakeEdges, node_ids([1, 2]), T3
 )
+ALIKE = RowsAlike(
+    np.arange(1, 501, dtype=np.uint64), {attributes.Hierarchy.Parent: np.uint64(5)}, T3
+)
 WRITES = {
     "rows": lambda fork: write_parent(fork, NODE, 5, T3),
+    "rows alike": lambda fork: fork.write([ALIKE]),
     "shared cell": lambda fork: fork.write([SHARED]),
     "root lock": lambda fork: fork.lock_root(ROOT, np.uint64(2)),
     "id counter": lambda fork: fork.create_node_ids(CHUNK, 1),
@@ -56,9 +61,13 @@ def test_a_fork_writes_only_its_own_table(backend, source, fork, write):
 
 
 def test_every_table_upstream_refuses_writes(second):
-    for upstream in (second._source, second._source._source):
-        with pytest.raises(ForkTableError, match="upstream"):
-            write_parent(upstream, NODE, 5, T3)
+    first = second._source._source
+    before = _rows(first)
+    for upstream in (second._source, first):
+        for name in ("rows", "rows alike"):
+            with pytest.raises(ForkTableError, match="upstream"):
+                WRITES[name](upstream)
+    assert _rows(first) == before
 
 
 def test_a_fork_mints_node_ids_above_its_source(source, fork):

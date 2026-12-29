@@ -7,6 +7,7 @@ import pytest
 
 from kvdbclient import attributes
 from kvdbclient import exceptions
+from kvdbclient.base import RowsAlike
 from kvdbclient.base import SharedCell
 from kvdbclient.serializers import serialize_uint64
 
@@ -74,6 +75,22 @@ class TestWrite:
         with pytest.raises(exceptions.LockingError):
             client.write([row], root_ids=[root], operation_id=np.uint64(999))
         assert client.read_node(NODE) == {}
+
+
+@pytest.mark.parametrize("count", [1, 3, 2500])
+def test_rows_alike_are_so_many_rows(client, count):
+    """Whether they go out with the others or as requests of their own, one or several."""
+    parent, alone = attributes.Hierarchy.Parent, np.uint64(9000)
+    cells = {parent: np.uint64(7), CHILD: node_ids(10, 20)}
+    alike = np.arange(1, count + 1, dtype=np.uint64)
+    row = client.mutate_row(serialize_uint64(alone), cells, LATE)
+    client.write([RowsAlike(alike, cells, LATE), row])
+    rows = client.read_nodes(node_ids=[*alike, alone], properties=[parent, CHILD])
+    assert set(rows) == {*alike.tolist(), 9000}
+    for row in rows.values():
+        [[one], [other]] = row[parent], row[CHILD]
+        assert (int(one.value), one.timestamp) == (7, LATE)
+        assert (other.value.tolist(), other.timestamp) == ([10, 20], LATE)
 
 
 class TestSharedCell:

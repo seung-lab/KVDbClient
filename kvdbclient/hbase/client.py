@@ -149,7 +149,7 @@ class Client(ClientWithIDGen, OperationLogger):
         return mutation
 
     def _write_rows(self, rows, slow_retry=True, block_size=2000):
-        rows_list = list(rows)
+        rows_list = self._each_row(rows)
         for i in range(0, len(rows_list), block_size):
             block = rows_list[i : i + block_size]
             body = hbase_utils.build_cellset_json(block)

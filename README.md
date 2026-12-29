@@ -122,6 +122,15 @@ client.unlock_root(node, operation_id=5)
 #### Write one cell from several places
 - Of two plain writes of one cell the later one stays. Writers that can meet at a cell and hold no lock in common each write a `SharedCell` in its place, and what each of them wrote stays.
 
+#### Write the same to many rows
+```python
+from kvdbclient.base import RowsAlike
+
+client.write([RowsAlike(node_ids, {Hierarchy.Parent: np.uint64(7)}, time_stamp)])
+```
+
+- Each of the nodes gets a row of its own, as if written one by one, for a small part of the computing. Other rows can go with it.
+
 #### Fork a table
 - A fork starts as another table was at one moment. It holds only what is written to it since, reads everything older from the table it came from, and never changes that one.
 - Forks are for Bigtable alone, for now. PyChunkedGraph makes them.
@@ -159,6 +168,7 @@ gh workflow run test.yml -f part=patch -f dry-run=true   # only says what the ve
 
 ### What to read next
 - [PyChunkedGraph](https://github.com/CAVEconnectome/PyChunkedGraph), which this package is made for.
+- [How rows are read from Bigtable](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/bigtable/README.md), and what was measured to find out how.
 - [CLAUDE.md](https://github.com/seung-lab/KVDbClient/blob/main/CLAUDE.md), for changing this package: where each part is, how a backend is added, and how the tests are run.
 
 The license is MIT.
