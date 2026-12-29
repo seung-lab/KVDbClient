@@ -15,9 +15,9 @@ from operator import attrgetter
 from .. import attributes
 from .. import exceptions
 from .. import overlap
-from ..base import Cell
 from ..base import SimpleClient
 from ..base import column_view
+from ..rows import Cell
 from ..serializers import serialize_uint64
 from ..utils import TICK
 from ..utils import get_compatible_time_range
@@ -40,7 +40,7 @@ Columns = dict[attributes._Attribute, list[Cell]]
 
 
 class _Row(typing.Protocol):
-    """A whole row of a backend's, as `base.WholeRow` is."""
+    """A whole row of a backend's, as `rows.WholeRow` is."""
 
     def cut(self, columns, start, end, latest) -> Columns | None:
         """The row's cells in `columns` from `start` until `end`; None when one it lacks

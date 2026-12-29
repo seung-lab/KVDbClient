@@ -8,8 +8,10 @@ import pytest
 from kvdbclient import attributes
 
 from helpers import SMALL_BATCH
+from helpers import TEST_VERSION
 from helpers import node_ids
 from helpers import write_node
+from helpers import write_parent
 
 # ── is_latest_roots ───────────────────────────────────────────────────────
 
@@ -73,3 +75,42 @@ class TestIsLatestRoots:
         latest = edited_client.root_ext.is_latest_roots([])
         assert latest.dtype == bool
         assert latest.shape == (0,)
+
+
+# ── get_roots ─────────────────────────────────────────────────────────────
+
+
+def _node(layer: int, number: int) -> int:
+    return layer << 56 | number
+
+
+class TestGetRoots:
+    """Of a graph of four layers, where one node of the second lies under none of the
+    third."""
+
+    ROOT, LOW, OTHER = _node(4, 1), _node(2, 1), _node(2, 2)
+    PARENTS = {
+        _node(1, 1): LOW,
+        _node(1, 2): LOW,
+        _node(1, 3): OTHER,
+        LOW: ROOT,
+        OTHER: _node(3, 1),
+        _node(3, 1): ROOT,
+    }
+
+    @pytest.fixture
+    def root_ext(self, client_no_table):
+        client_no_table.create_table(meta={"layer_count": 4}, version=TEST_VERSION)
+        for node, parent in self.PARENTS.items():
+            write_parent(client_no_table, node, parent, CREATED)
+        return client_no_table.root_ext
+
+    def test_each_node_has_its_own_whatever_its_layer(self, root_ext):
+        asked = node_ids(_node(1, 1), _node(1, 3), 0, self.LOW, self.ROOT, _node(1, 1))
+        roots = root_ext.get_roots(asked)
+        assert roots.tolist() == [self.ROOT, self.ROOT, 0] + [self.ROOT] * 3
+
+    def test_up_to_a_layer(self, root_ext):
+        asked = node_ids(_node(1, 1), _node(1, 2), _node(1, 3))
+        nodes = root_ext.get_roots(asked, stop_layer=2)
+        assert nodes.tolist() == [self.LOW, self.LOW, self.OTHER]

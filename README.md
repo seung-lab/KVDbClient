@@ -1,6 +1,6 @@
 # KVDbClient
 
-[![PyPI](https://img.shields.io/pypi/v/kvdbclient.svg)](https://pypi.org/project/kvdbclient/)
+[![PyPI](https://badge.fury.io/py/kvdbclient.svg)](https://pypi.org/project/kvdbclient/)
 [![codecov](https://codecov.io/gh/seung-lab/KVDbClient/graph/badge.svg)](https://app.codecov.io/gh/seung-lab/KVDbClient)
 
 This package keeps a graph in a table. It reads and writes the rows behind [PyChunkedGraph](https://github.com/CAVEconnectome/PyChunkedGraph), in Google Cloud Bigtable or in Apache HBase.
@@ -34,8 +34,8 @@ pip install kvdbclient
 | `kvdbclient[overlap]` | [reading several things at once](#read-several-things-at-once) |
 | `kvdbclient[extensions]` | [finding roots without the server](#find-roots-without-the-server), where PyChunkedGraph is not installed |
 
-- Rows of Bigtable are read by a part written in C. It comes ready-made for Python 3.14 on x86-64 Linux; elsewhere `pip` compiles it, which takes a C compiler.
-- Without that part the package still installs and reads the same rows, only more slowly. `python -c "import kvdbclient._rowdecode"` fails where it is missing.
+- Two parts are written in C: one [takes Bigtable's answers apart into rows](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/bigtable/rowdecode/README.md), and one [sorts and matches arrays of IDs](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/id_arrays/README.md). Each page says why the part is there and what it gives. They come ready-made for Python 3.14 on x86-64 Linux. Elsewhere `pip` compiles them, which takes a C compiler.
+- Without them the package still installs and gives the same answers, only more slowly. `python -c "import kvdbclient.bigtable.rowdecode._rowdecode, kvdbclient.id_arrays._id_arrays"` fails where one is missing.
 
 ### How is it used
 ```python
@@ -134,7 +134,7 @@ client.unlock_root(node, operation_id=5)
 | a row is locked by another operation | the lock is refused; it can be had once that operation is done or its lock has run out |
 | a program dies while it holds a lock | the lock runs out by itself; one taken for good stays until someone unlocks it |
 | a read of Bigtable fails on the way | it is sent again, by the rules of Google's library |
-| the part in C is missing, or does not fit the installed library of Google | rows are read by that library alone: the same rows, more slowly |
+| a part in C is missing, or does not fit the installed library of Google | that library does its work: the same answers, more slowly |
 
 ### What always holds
 | what | why |
@@ -153,7 +153,7 @@ gh workflow run test.yml -f part=patch -f dry-run=true   # only says what the ve
 ```
 
 - The version is told by the newest tag of this repository, and no file has to be changed. The workflow builds the package, tags it and publishes it. A build that fails leaves no tag.
-- It builds the package with its part in C for Python 3.14 on x86-64 Linux, and the source every other platform installs from.
+- It builds the package with its parts in C for Python 3.14 on x86-64 Linux, and the source every other platform installs from.
 
 ### What to read next
 - [PyChunkedGraph](https://github.com/CAVEconnectome/PyChunkedGraph), which this package is made for.

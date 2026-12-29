@@ -1,5 +1,5 @@
 /*
- * kvdbclient._rowdecode: serialized google.bigtable.v2.ReadRowsResponse
+ * kvdbclient.bigtable.rowdecode._rowdecode: serialized ReadRowsResponse
  * messages, parsed with the GIL released into rows kept in C, whose cells
  * become Python objects only when a read asks for them.
  *

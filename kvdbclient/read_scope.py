@@ -21,8 +21,9 @@ import numpy as np
 
 from . import attributes
 from . import basetypes
-from .base import NewestCells, newest_cells
+from .id_arrays import unique
 from .read_cache import ABSENT, ReadCache
+from .rows import NewestCells
 from .serializers import node_ids_from_row_keys
 from .utils import get_compatible_time_range, to_micros
 
@@ -52,7 +53,7 @@ class _Mutation(Protocol):
 
 
 class _Row(Protocol):
-    """A whole row of either backend, as the scope keeps it: `base.WholeRow`'s `cut`."""
+    """A whole row of either backend, as the scope keeps it: `rows.WholeRow`'s `cut`."""
 
     def cut(
         self, columns, start, end, latest
@@ -323,7 +324,7 @@ def _repeatable(client, name: str, scope: _Scope) -> Callable:
         asked = ask(args, kwargs)
         if not asked.served():
             return read(client, *args, **kwargs)
-        ids = np.unique(np.asarray(asked.rows, dtype=basetypes.NODE_ID))
+        ids = unique(np.asarray(asked.rows, dtype=basetypes.NODE_ID))
         return _serve(
             scope, asked, ids, whole, lambda lacking: read(client, **asked.of(lacking))
         )
@@ -393,10 +394,10 @@ def _repeatable_newest(client, name: str, scope: _Scope) -> Callable:
         rows, lacking = _kept_rows(scope, ids, keep, whole)
         rows = [None if row is ABSENT else row for row in rows]
         end = get_compatible_time_range(None, end_time, end_time_inclusive).end
-        cells, short = newest_cells(rows, columns, to_micros(end))
+        cells, short = client.newest_cells(rows, columns, to_micros(end))
         if short:
             _read_again(scope, ids, rows, short, whole)
-            cells, _ = newest_cells(rows, columns, to_micros(end))
+            cells, _ = client.newest_cells(rows, columns, to_micros(end))
         if not lacking.any():
             return cells
         own = read(client, ids[lacking], columns, end_time, end_time_inclusive)
@@ -476,9 +477,10 @@ _WRAPPERS = {
 
 #: Client methods that change no node row, so a cache keeps what it kept across them:
 #: lock cells, which no cache keeps; counter, meta and schema rows, which no read by
-#: node id returns; and reads, or a mutation built and not sent. Any public method not
-#: listed here or above empties a stand-in's cache when called through it, so a method
-#: the cache does not know can cost speed, never a stale answer.
+#: node id returns; and reads, a cut of rows read before, or a mutation built and not
+#: sent. Any public method not listed here or above empties a stand-in's cache when
+#: called through it, so a method the cache does not know can cost speed, never a stale
+#: answer.
 _KEEPS_WHAT_IS_KEPT = frozenset(
     {
         "lock_by_row_key",
@@ -512,6 +514,7 @@ _KEEPS_WHAT_IS_KEPT = frozenset(
         "get_max_node_id",
         "get_max_operation_id",
         "mutate_row",
+        "newest_cells",
         "read_all_rows",
         "read_log_entries",
         "read_log_entry",
