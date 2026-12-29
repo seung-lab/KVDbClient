@@ -42,12 +42,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      # It is fetched and started beside the steps below; the tests wait for it. On the
+      # host's network the port opens as it listens; a published one opens before.
       - name: Start BigTable emulator
         run: |
-          docker run -d -p 8086:8086 --name bigtable-emulator \
+          docker run --network host --name bigtable-emulator \
             gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
-            gcloud beta emulators bigtable start --host-port=0.0.0.0:8086
-          timeout 30 bash -c 'until nc -z localhost 8086; do sleep 1; done'
+            gcloud beta emulators bigtable start --host-port=localhost:8086 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -57,12 +59,18 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y libnghttp2-dev libssl-dev
-          python -m pip install --upgrade pip
-          pip install pytest pytest-cov hypothesis cryptography
-          CFLAGS="-Wall -Wextra -Werror" pip install -e ".[overlap]" "google-cloud-bigtable${{ matrix.bigtable }}"
+          pip install uv
+          CFLAGS="-Wall -Wextra -Werror" uv pip install --system \
+            pytest pytest-cov pytest-xdist hypothesis cryptography \
+            -e ".[overlap]" "google-cloud-bigtable${{ matrix.bigtable }}"
+
+      - name: Wait for the emulator
+        run: |
+          timeout 300 bash -c 'until nc -z localhost 8086; do sleep 0.5; done' \
+            || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
 
       - name: Run tests with coverage
-        run: pytest --cov=kvdbclient --cov-report=xml tests/
+        run: pytest -n auto --dist worksteal --cov=kvdbclient --cov-report=xml tests/
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.14'
