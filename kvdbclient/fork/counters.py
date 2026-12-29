@@ -11,7 +11,8 @@ from ..base import shard_segment_id
 
 
 class IdSpace(NamedTuple):
-    """Every counter row minting operation ids, or one chunk's node ids.
+    """The counter rows that mint into one range: a row of operation ids alone, as each
+    has a range of its own, or every row of one chunk's node ids.
 
     A chunk counts in one row, in `COUNTER_SHARDS` shard rows, or in both once sharded.
     """
@@ -24,7 +25,7 @@ class IdSpace(NamedTuple):
     @classmethod
     def of(cls, key: bytes) -> "IdSpace":
         """The id space the counter row `key` allocates in."""
-        if key == attributes.OperationLogs.key:
+        if key.startswith(attributes.OperationLogs.key):
             return cls(((key, None),), None)
         row = counter_row(key)
         shards = tuple(

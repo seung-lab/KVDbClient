@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from kvdbclient import attributes
+from kvdbclient.base import OPERATION_ROWS
 from kvdbclient.base import RowsAlike
 from kvdbclient.base import SharedCell
 from kvdbclient.exceptions import ForkTableError
@@ -112,11 +113,19 @@ def test_a_fork_of_a_fork_seeds_above_every_upstream_table(source, fork, second)
     assert (second.create_node_ids(CHUNK, 1) ^ CHUNK).tolist() == [10]
 
 
-def test_op_ids_start_above_the_source_s_at_fork_creation(backend, source):
-    for _ in range(3):
-        source.create_operation_id()
+def test_no_op_id_of_a_fork_is_one_of_its_source(backend, source):
+    before = {int(source.create_operation_id()) for _ in range(40)}
     fork = create_fork(backend, fork_marker(Hop(source._table_id, TF1)))
-    assert (fork.get_max_operation_id(), fork.create_operation_id()) == (3, 4)
+    assert before.isdisjoint(int(fork.create_operation_id()) for _ in range(40))
+
+
+@pytest.mark.parametrize("number", [0, 1, 256])
+def test_each_row_of_op_ids_starts_above_the_source_s_same_row(backend, source, number):
+    row, other = OPERATION_ROWS[number], OPERATION_ROWS[9]
+    source._count_operations(row, 5)
+    source._count_operations(other, 8)
+    fork = create_fork(backend, fork_marker(Hop(source._table_id, TF1)))
+    assert fork._count_operations(row, 2).tolist() == row.ids(6, 7).tolist()
 
 
 def test_a_meta_overwrite_cut_short_keeps_the_marker(backend, fork, monkeypatch):

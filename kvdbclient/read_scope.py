@@ -519,6 +519,7 @@ _KEEPS_WHAT_IS_KEPT = frozenset(
         "get_max_operation_id",
         "mutate_row",
         "newest_cells",
+        "operation_counts",
         "read_all_rows",
         "read_log_entries",
         "read_log_entry",

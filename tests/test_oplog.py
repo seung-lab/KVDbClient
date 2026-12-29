@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from kvdbclient.attributes import OperationLogs
+from kvdbclient.base import OPERATION_ROWS
 
 from helpers import LOG_ROOTS
 from helpers import LOG_WRITTEN
@@ -40,15 +41,18 @@ class TestReadLogEntries:
     def test_absent_ids_read_empty(self, client):
         assert client.read_log_entries(operation_ids=node_ids(99999)) == {}
 
-    def test_without_ids_reads_every_created_op(self, client):
-        for _ in range(2):
-            write_log(client, client.create_operation_id())
-        assert set(client.read_log_entries()) == {1, 2}
+    def test_without_ids_reads_every_op_of_every_row(self, client):
+        ids = [OPERATION_ROWS[number].ids(1, 2) for number in (0, 1, 256)]
+        ids = np.concatenate(ids)
+        for one in ids:
+            write_log(client, one)
+        write_node(client, 1 << 56, {OperationLogs.UserID: "a node's row"})
+        assert set(client.read_log_entries()) == set(ids)
 
     @pytest.mark.parametrize("ids", [None, node_ids(1, 2, 3)])
     def test_having_leaves_the_filtering_to_storage(self, client, monkeypatch, ids):
-        for _ in range(3):
-            write_log(client, client.create_operation_id())
+        for op in (1, 2, 3):
+            write_log(client, op)
         write_node(client, 2, {OperationLogs.StaleCrossEdges: True}, OP_TIME)
         asked, read_nodes = [], client.read_nodes
         monkeypatch.setattr(
@@ -63,10 +67,11 @@ class TestReadLogEntries:
         assert [int(i) for i in whole["node_ids"]] == [2]
         assert whole["properties"] == OperationLogs.all()
 
-    def test_a_keyed_read_asks_for_no_operation_counter(self, client, monkeypatch):
-        write_log(client, client.create_operation_id())
-        monkeypatch.setattr(client, "get_max_operation_id", raise_backend_error)
-        assert set(client.read_log_entries(operation_ids=node_ids(1))) == {1}
+    @pytest.mark.parametrize("ids", [None, node_ids(1)])
+    def test_no_read_asks_for_a_counter(self, client, monkeypatch, ids):
+        write_log(client, 1)
+        monkeypatch.setattr(client, "operation_counts", raise_backend_error)
+        assert set(client.read_log_entries(operation_ids=ids)) == {1}
 
     @pytest.mark.parametrize(
         "asked, kept",
@@ -81,8 +86,8 @@ class TestReadLogEntries:
     def test_having_keeps_the_ops_holding_the_column_each_read_whole(
         self, client, asked, kept
     ):
-        for _ in range(3):
-            write_log(client, client.create_operation_id())
+        for op in (1, 2, 3):
+            write_log(client, op)
         # The mark carries the op's time, a day after the row's other cells.
         write_node(client, 2, {OperationLogs.StaleCrossEdges: True}, OP_TIME)
         marked = client.read_log_entries(having=OperationLogs.StaleCrossEdges, **asked)
@@ -111,7 +116,7 @@ class TestDuration:
         self, client, least, kept
     ):
         for op in range(1, 7):
-            write_log(client, client.create_operation_id())
+            write_log(client, op)
             if op in DURATIONS:
                 write_node(client, op, {OperationLogs.Duration: DURATIONS[op]}, OP_TIME)
         long = client.read_log_entries(min_duration_ms=least)
@@ -123,7 +128,7 @@ class TestDuration:
             )
 
     def test_the_newest_duration_decides(self, client):
-        write_log(client, client.create_operation_id())
+        write_log(client, 1)
         write_node(client, 1, {OperationLogs.Duration: 60_000}, OP_TIME)
         write_node(
             client, 1, {OperationLogs.Duration: 50}, OP_TIME + timedelta(seconds=1)
