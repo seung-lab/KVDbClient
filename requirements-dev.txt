@@ -4,6 +4,7 @@ pyopenssl
 jupyter
 pytest
 pytest-cov
+pytest-xdist
 hypothesis
 cryptography
 greenlet
