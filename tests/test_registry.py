@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import kvdbclient.fork
+import kvdbclient
 from kvdbclient import available_backends
 from kvdbclient import get_client_class
 from kvdbclient import get_config_class
@@ -33,19 +33,35 @@ def test_builtin_backends_are_available():
     assert set(available_backends()) >= {"bigtable", "hbase"}
 
 
-def test_the_fork_package_imports_no_backend():
-    """Backend code lives in its backend's package; the fork package serves all."""
-    sources = sorted(Path(kvdbclient.fork.__path__[0]).glob("*.py"))
-    imported = set()
-    for path in sources:
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom):
-                imported.add(node.module or "")
-            elif isinstance(node, ast.Import):
-                imported.update(alias.name for alias in node.names)
+def _imported(path: Path) -> set[str]:
+    """Every name the module at `path` imports, and every one it imports from."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found.update(alias.name for alias in node.names)
+        if isinstance(node, ast.ImportFrom):
+            found.add(node.module or "")
+    return found
+
+
+def test_no_common_module_imports_a_backend():
+    """Backend code lives in its backend's package; the package's own names, which hand
+    the clients out, are all that knows of one."""
+    home = Path(kvdbclient.__path__[0])
+    apart = {home / "bigtable", home / "hbase"}
+    common = [
+        path
+        for path in sorted(home.rglob("*.py"))
+        if path != home / "__init__.py" and not apart.intersection(path.parents)
+    ]
     backends = {"bigtable", "hbase", "google", "requests"}
-    assert sources
-    assert not [module for module in imported if backends & set(module.split("."))]
+    assert home / "fork/client.py" in common
+    assert not {
+        f"{path.relative_to(home)}: {name}"
+        for path in common
+        for name in _imported(path)
+        if backends.intersection(name.split("."))
+    }
 
 
 @pytest.mark.parametrize(

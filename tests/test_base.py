@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from kvdbclient.base import Cell
 from kvdbclient.base import LegacyRow
 from kvdbclient.base import LegacyRows
-from kvdbclient.base import NewestCells
 from kvdbclient.base import SimpleClient
 from kvdbclient.base import fan_out
 from kvdbclient.base import key_batches
+from kvdbclient.rows import Cell
+from kvdbclient.rows import NewestCells
 from kvdbclient import get_client_class
 
 T1 = datetime(2024, 1, 1, tzinfo=timezone.utc)
@@ -32,6 +32,9 @@ class TestCell:
     )
     def test_differs_by_value_timestamp_or_type(self, other):
         assert Cell(b"a", T1) != other
+
+    def test_is_written_with_both(self):
+        assert repr(Cell(b"a", T1)) == f"Cell(value=b'a', timestamp={T1!r})"
 
 
 class TestLegacyRow:

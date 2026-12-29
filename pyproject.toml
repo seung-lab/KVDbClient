@@ -25,11 +25,17 @@ extensions = ["tensorstore"]
 # `kvdbclient.overlap`: without it functions run beside each other run in turn.
 overlap = ["greenlet"]
 
-# The compiled row decoder; a build that cannot compile it installs without it,
-# and the client then reads through the Bigtable library alone.
+# The compiled row decoder and the arrays of IDs; a build that cannot compile one installs
+# without it, and the client then reads through the Bigtable library alone, or leaves
+# arrays to numpy.
 [[tool.setuptools.ext-modules]]
-name = "kvdbclient._rowdecode"
-sources = ["kvdbclient/_rowdecode.c"]
+name = "kvdbclient.bigtable.rowdecode._rowdecode"
+sources = ["kvdbclient/bigtable/rowdecode/_rowdecode.c"]
+optional = true
+
+[[tool.setuptools.ext-modules]]
+name = "kvdbclient.id_arrays._id_arrays"
+sources = ["kvdbclient/id_arrays/_id_arrays.c"]
 optional = true
 
 [tool.setuptools.packages.find]

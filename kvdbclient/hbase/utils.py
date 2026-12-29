@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import NamedTuple
 
 from .. import attributes
-from ..base import Cell
+from ..rows import Cell
 
 
 def datetime_to_hbase_ts(dt: datetime) -> int:

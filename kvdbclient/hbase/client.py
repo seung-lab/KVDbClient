@@ -27,7 +27,6 @@ from ..base import (
     LegacyRows,
     OperationLogger,
     SharedCell,
-    WholeRow,
     column_view,
     deserialize_cells,
     key_batches,
@@ -35,6 +34,7 @@ from ..base import (
 )
 from .. import attributes
 from .. import exceptions
+from ..rows import WholeRow
 from ..serializers import serialize_uint64
 from ..utils import get_compatible_time_range
 

@@ -21,7 +21,7 @@ from google.cloud.bigtable.data.row_filters import ConditionalRowFilter
 from google.cloud.bigtable.data.row_filters import ColumnQualifierRegexFilter
 
 from .. import attributes
-from ..base import Cell as BaseCell
+from ..rows import Cell as BaseCell
 from ..utils import from_micros
 from ..utils import get_compatible_time_range, get_compatible_time_stamp
 

@@ -6,6 +6,7 @@ import numpy as np
 
 from . import attributes
 from . import basetypes
+from .id_arrays import isin, unique
 from .utils import get_valid_timestamp
 
 try:
@@ -178,7 +179,7 @@ class RootExtension:
             filtered = result[layer_mask]
             if not filtered.size:
                 break
-            unique_nodes, inverse = np.unique(filtered, return_inverse=True)
+            unique_nodes, inverse = unique(filtered, return_inverse=True)
             temp_ids = self.get_parents(
                 unique_nodes, time_stamp=time_stamp, fail_to_zero=fail_to_zero
             )
@@ -218,4 +219,4 @@ class RootExtension:
             for node_id, cells in rows.items()
             if attributes.Hierarchy.NewParent not in cells
         ]
-        return np.isin(root_ids, np.array(latest, dtype=basetypes.NODE_ID))
+        return isin(root_ids, np.array(latest, dtype=basetypes.NODE_ID))

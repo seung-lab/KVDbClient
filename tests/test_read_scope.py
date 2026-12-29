@@ -661,6 +661,7 @@ class TestRepeatableReads:
         client.read_nodes(node_ids=[NODE], properties=CHILD)
         rewrite(11)
         client.mutate_row(serialize_uint64(NODE), {CHILD: node_ids(1)})
+        client.newest_cells([None], {CHILD: 0}, None)
         client.read_log_entry(np.uint64(1))
         client.read_log_entries(operation_ids=[np.uint64(1)])
         client.create_node_ids(np.uint64(BASE), 2)

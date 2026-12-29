@@ -37,15 +37,14 @@ from tenacity import wait_exponential
 from . import utils
 from . import BigTableConfig
 from . import get_client_info
-from ..base import Cell
+from .rowdecode import _rowdecode
+from .rowdecode import newest_cells
 from ..base import ClientWithIDGen
 from ..base import ColumnFamilyConfig
 from ..base import LegacyRow
 from ..base import LegacyRows
 from ..base import OperationLogger
 from ..base import SharedCell
-from ..base import WholeRow
-from ..base import _rowdecode
 from ..base import column_view
 from ..base import deserialize_cells
 from ..base import key_batches
@@ -53,6 +52,8 @@ from ..base import log_lock_holders
 from .. import attributes
 from .. import basetypes
 from .. import exceptions
+from ..rows import Cell
+from ..rows import WholeRow
 from ..serializers import deserialize_uint64
 from ..serializers import serialize_uint64
 
@@ -216,6 +217,7 @@ class Client(ClientWithIDGen, OperationLogger):
     READ_CALLS = frozenset(
         {"read_row", "read_rows", "read_rows_sharded", "read_rows_stream"}
     )
+    newest_cells = staticmethod(newest_cells)
 
     @staticmethod
     def default_client_info():

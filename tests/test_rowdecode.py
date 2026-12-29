@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -18,11 +19,12 @@ from google.cloud.bigtable.data._sync_autogen._read_rows import _ReadRowsOperati
 from google.cloud.bigtable.data.exceptions import InvalidChunk
 
 from kvdbclient import attributes
-from kvdbclient import base
-from kvdbclient.base import Cell
-from kvdbclient.base import WholeRow
-from kvdbclient.base import newest_cells
+from kvdbclient import read_scope
 from kvdbclient.bigtable import client as bigtable_client
+from kvdbclient.bigtable import rowdecode
+from kvdbclient.bigtable.rowdecode import newest_cells
+from kvdbclient.rows import Cell
+from kvdbclient.rows import WholeRow
 from kvdbclient.serializers import Reader
 from kvdbclient.utils import from_micros
 
@@ -560,7 +562,7 @@ def test_the_newest_cells_of_rows_are_those_each_row_s_cut_gives(
     The same where the decoder is not built.
     """
     if not built:
-        monkeypatch.setattr(base, "_rowdecode", None)
+        monkeypatch.setattr(rowdecode, "_rowdecode", None)
     rng = np.random.default_rng(274 + versions)
     ours, theirs = _random_rows(rng, versions)
     order = [*rng.permutation(len(ours)), 0]
@@ -609,6 +611,27 @@ def test_a_row_of_another_kind_is_told_apart_from_the_compiled_ones():
     given = [ours[0], theirs[1], None, ours[2], theirs[3]]
     *_, others = rows._rowdecode.newest_cells(given, {PARENT: 0}, None)
     assert others == [1, 4]
+
+
+@native
+@BIGTABLE
+def test_a_client_and_its_stand_in_cut_many_rows_by_one_call_of_the_compiled_code(
+    client, monkeypatch
+):
+    """The answers would be the same without it, each row cut by itself in Python."""
+    write_node(client, 1, {CHILD: node_ids(10, 11)})
+    write_node(client, 2, {CHILD: node_ids(12)})
+    compiled, cut = rowdecode._rowdecode, []
+
+    def newest(given, *asked):
+        cut.append(len(given))
+        return compiled.newest_cells(given, *asked)
+
+    monkeypatch.setattr(rowdecode, "_rowdecode", SimpleNamespace(newest_cells=newest))
+    for reader in (client, read_scope.CachedClient(client)):
+        cells = reader.read_newest(node_ids(1, 2), {CHILD: 0})
+        assert cells.values.tolist() == [10, 11, 12]
+    assert cut == [2, 2]
 
 
 def test_a_change_to_what_a_cut_gave_reaches_no_other_cut(row):
@@ -725,7 +748,7 @@ def test_a_first_read_failing_in_a_column_s_reader_raises_and_keeps_the_decoder(
 
 def test_a_client_without_the_compiled_decoder_imports_and_reads_through_the_library():
     said = run_apart(
-        "import sys; sys.modules['kvdbclient._rowdecode'] = None;"
+        "import sys; sys.modules['kvdbclient.bigtable.rowdecode._rowdecode'] = None;"
         "from kvdbclient.bigtable import client; assert client._rows is None"
     )
     assert "reads go by the library's path" not in said

@@ -31,13 +31,15 @@ from google.cloud.bigtable.data.exceptions import _RowSetComplete
 from google.cloud.bigtable_v2.types import ReadRowsRequest
 from google.cloud.bigtable_v2.types import RowSet
 
-from .. import _rowdecode
 from .. import overlap
 from .. import attributes
-from ..base import Cell
 from ..base import key_batches
+from ..rows import Cell
 from ..utils import from_micros
+from .rowdecode import _rowdecode
 
+if _rowdecode is None:
+    raise ImportError("the decoder is not built")
 if not hasattr(_ReadRowsOperation, "_revise_request_rowset"):
     raise ImportError("the library no longer trims a request it sends again")
 if not hasattr(zstd, "BufferWithSegmentsCollection"):
