@@ -32,10 +32,20 @@ rows = bigtable_client._rows
 
 
 @pytest.fixture(scope="module")
-def server():
+def running():
     server = LocalBigtable()
     yield server
     server.stop()
+
+
+@pytest.fixture(params=["lanes", "grpc"])
+def server(running, request, monkeypatch):
+    """The server, its clients asking it over lanes and over gRPC's own channel."""
+    if request.param == "grpc":
+        monkeypatch.setenv("KVDB_CONNECTION_PER_THREAD", "0")
+    else:
+        request.getfixturevalue("laned")
+    return running
 
 
 natively = pytest.mark.usefixtures("decoder")
@@ -57,8 +67,10 @@ def _every_row(asked, _context):
 
 def _intercept(client, server) -> None:
     """Send `client`'s calls through the library's interceptor, as every client's go but
-    an emulator's."""
+    an emulator's; a read over a lane never does."""
     data_client = client._data_client
+    if getattr(data_client, "laned", None) is not None:
+        return
     channel = grpc.intercept_channel(
         grpc.insecure_channel(server.host), data_client._metrics_interceptor
     )
@@ -246,6 +258,43 @@ def test_a_read_out_of_time_raises_every_try_s_error_behind_one(
     assert len(tries.exceptions) == len(server.asked) > 2
 
 
+class _Signs(grpc.AuthMetadataPlugin):
+    """Proves who asks, but for the first `failing` times."""
+
+    def __init__(self, failing: int) -> None:
+        self.asked, self._failing = 0, failing
+
+    def sign(self):
+        self.asked += 1
+        if self.asked <= self._failing:
+            raise RuntimeError("no token now")
+        return (("authorization", "Bearer me"),)
+
+    def __call__(self, _context, callback):
+        callback(self.sign(), None)
+
+
+def test_a_read_nobody_can_prove_who_asks_is_tried_again(server, way, monkeypatch):
+    """No token was to be had for a while: the server is asked once there is one."""
+    client, keys, signs = server.client(monkeypatch), _keys(3), _Signs(2)
+    data_client = client._data_client
+    if getattr(data_client, "laned", None) is not None:
+        data_client.laned._sign = signs.sign
+    elif way == "library":
+        pytest.skip("its calls stay on the channel its client was made with")
+    else:
+        channel = grpc.secure_channel(
+            server.host,
+            grpc.composite_channel_credentials(
+                grpc.local_channel_credentials(), grpc.metadata_call_credentials(signs)
+            ),
+        )
+        data_client.transport.grpc_channel.swap_channel(channel).close()
+    server.begin(_every_row)
+    assert list(client._read(row_keys=keys)) == keys
+    assert (signs.asked, len(server.asked)) == (3, 1)
+
+
 def test_a_stream_the_server_broke_is_read_again(server, way, monkeypatch):
     """It comes as an internal error, which no other of its kind is tried again for."""
     del way
@@ -339,6 +388,7 @@ def test_a_message_the_decoder_refuses_ends_the_read_and_its_request(
         over.wait(PATIENCE_S)
 
     server.begin(damaged)
+    monkeypatch.setattr(rows, "PART", 0)
     with pytest.raises(InvalidChunk, match="truncated"):
         client._read(row_keys=keys)
     assert over.wait(PATIENCE_S)

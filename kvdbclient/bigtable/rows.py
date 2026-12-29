@@ -8,6 +8,7 @@ library lacks one of them; the client then reads through the library alone.
 """
 
 import contextvars
+import functools
 import os
 import struct
 import typing
@@ -18,6 +19,7 @@ import zstandard as zstd
 from google.api_core import exceptions
 from google.api_core import gapic_v1
 from google.api_core import retry
+from google.cloud.bigtable.data import BigtableDataClient
 from google.cloud.bigtable.data import ReadRowsQuery
 from google.cloud.bigtable.data._helpers import TABLE_DEFAULT
 from google.cloud.bigtable.data._helpers import _attempt_timeout_generator
@@ -36,6 +38,7 @@ from .. import attributes
 from ..base import key_batches
 from ..rows import Cell
 from ..utils import from_micros
+from . import channel
 from .rowdecode import _rowdecode
 
 if _rowdecode is None:
@@ -45,6 +48,7 @@ if not hasattr(_ReadRowsOperation, "_revise_request_rowset"):
 if not hasattr(zstd, "BufferWithSegmentsCollection"):
     raise ImportError("this zstandard backend decompresses no batch of frames")
 
+_METHOD = "/google.bigtable.v2.Bigtable/ReadRows"
 #: Storage serves one request's rows one after another, so a keyed read goes out as
 #: requests of `LEAST_KEYS` keys or more, up to `IN_FLIGHT` of them at once.
 LEAST_KEYS = 30
@@ -55,8 +59,13 @@ IN_FLIGHT = 8
 _PAD = zstd.ZstdCompressor().compress(b"\0")
 _PAD_FRAMES = zstd.BufferWithSegments(_PAD, struct.pack("=QQ", 0, len(_PAD)))
 
+#: Over a lane, an answer's rows are taken in once so many bytes of them are there.
+PART = 2**20
+
 #: The library's own files, where an error from one of its helpers is raised.
 _LIBRARY = os.path.dirname(google.cloud.bigtable.__file__) + os.sep
+
+_REQUEST, _ROW_SET = ReadRowsRequest.pb(), RowSet.pb()
 
 Rows = typing.Iterable[tuple[bytes, _rowdecode.Row]]
 
@@ -72,6 +81,7 @@ class _Column(typing.NamedTuple):
     single: bool
 
     @classmethod
+    @functools.cache
     def of(cls, family: str, qualifier: bytes) -> "_Column":
         """The column's arrays laid over the memory of every row read with it."""
         attribute = attributes.from_key(family, qualifier)
@@ -79,6 +89,7 @@ class _Column(typing.NamedTuple):
         return cls(attribute, read, frame, *(layout or (None, 0, False)))
 
     @classmethod
+    @functools.cache
     def apart(cls, family: str, qualifier: bytes) -> "_Column":
         """The column's every value in memory of its own, so one kept holds no other."""
         return cls.of(family, qualifier)._replace(over=None)
@@ -126,42 +137,49 @@ class _Tries(typing.NamedTuple):
         return cls(*_get_timeouts(default, default, table), retried)
 
 
+class _How(typing.NamedTuple):
+    """What the requests of one read share: how each is sent, and its rows are read."""
+
+    client: BigtableDataClient
+    metadata: channel.Metadata
+    tries: _Tries
+    column_of: typing.Callable
+    versions: int
+
+    def send(self, body: bytes, timeout: float) -> grpc.Call:
+        """The call of the request `body`, sent as the library sends it with its responses
+        left as bytes. The library's own call would wait here for the first of them."""
+        how = {"timeout": timeout, "metadata": self.metadata}
+        laned = getattr(self.client, "laned", None)
+        if laned is not None:
+            return laned.stream(_METHOD, body, **how, least=PART)
+        send = self.client.transport.grpc_channel.unary_stream(
+            _METHOD, request_serializer=None, response_deserializer=None
+        )
+        # In an empty context: with one of the library's operations unfinished in this one,
+        # its interceptor would give back a generator, which nothing can cancel.
+        return contextvars.Context().run(send, body, **how)
+
+    def rows(self, carry: _rowdecode.Carry) -> Rows:
+        """The rows `carry` holds, each by its key."""
+        how = (self.column_of, _contents, Cell, from_micros, self.versions)
+        return zip(*carry.take(*how))
+
+
 class NativeRows:
     """
-    One request, tried again as the library tries its own read, whose attempts take each
-    response as bytes for the compiled decoder and yield their rows together. Its first
+    One request, `body`, tried again as the library tries its own read, whose attempts take
+    each response as bytes for the compiled decoder and yield their rows together. Its first
     attempt can be sent ahead, by `send`. The request holds no row limit.
     """
 
-    __slots__ = (
-        "_request",
-        "_client",
-        "_tries",
-        "_attempt_timeouts",
-        "_column_of",
-        "_versions",
-        "_last",
-        "_call",
-        "_ahead",
-    )
+    __slots__ = ("_body", "_how", "_attempt_timeouts", "_last", "_call", "_ahead")
 
-    def __init__(
-        self,
-        request: ReadRowsRequest,
-        client,
-        tries: _Tries,
-        *,
-        column_of: typing.Callable,
-        versions: int,
-    ) -> None:
-        self._request = request
-        self._client = client
-        self._tries = tries
+    def __init__(self, body: bytes, how: _How) -> None:
+        self._body, self._how = body, how
         self._attempt_timeouts = _attempt_timeout_generator(
-            tries.attempt_timeout, tries.timeout
+            how.tries.attempt_timeout, how.tries.timeout
         )
-        self._column_of = column_of
-        self._versions = versions
         #: The last row's key given, or passed over by the server.
         self._last: bytes | None = None
         #: The latest attempt's call, and whether no attempt has taken it yet.
@@ -182,9 +200,9 @@ class NativeRows:
         fails for good those of the library's own read."""
         return retry.retry_target_stream(
             self._attempt,
-            self._tries.retried,
+            self._how.tries.retried,
             retry.exponential_sleep_generator(0.01, 60, multiplier=2),
-            self._tries.timeout,
+            self._how.tries.timeout,
             exception_factory=_retry_exception_factory,
         )
 
@@ -194,39 +212,19 @@ class NativeRows:
             self._ahead = False
             return self._rows()
         if self._last is not None:
+            request = ReadRowsRequest.deserialize(self._body)
             try:
-                self._request.rows = _ReadRowsOperation._revise_request_rowset(
-                    row_set=self._request.rows, last_seen_row_key=self._last
+                request.rows = _ReadRowsOperation._revise_request_rowset(
+                    row_set=request.rows, last_seen_row_key=self._last
                 )
             except _RowSetComplete:
                 return iter(())
+            self._body = ReadRowsRequest.serialize(request)
         self._call = self._sent()
         return self._rows()
 
     def _sent(self) -> grpc.Call:
-        """The call of the request, sent as the library sends it with its responses left
-        as bytes. The library's own call would wait here for the first of them."""
-        client, request = self._client, self._request
-        send = client.transport.grpc_channel.unary_stream(
-            "/google.bigtable.v2.Bigtable/ReadRows",
-            request_serializer=ReadRowsRequest.serialize,
-            response_deserializer=None,
-        )
-        route = {
-            "table_name": request.table_name,
-            "app_profile_id": request.app_profile_id,
-        }
-        # In an empty context: with one of the library's operations unfinished in this one,
-        # its interceptor would give back a generator, which nothing can cancel.
-        return contextvars.Context().run(
-            send,
-            request,
-            timeout=next(self._attempt_timeouts),
-            metadata=(
-                gapic_v1.routing_header.to_grpc_metadata(route),
-                client.client_info.to_grpc_metadata(),
-            ),
-        )
+        return self._how.send(self._body, next(self._attempt_timeouts))
 
     def _rows(self) -> typing.Iterator[Rows]:
         """
@@ -245,36 +243,65 @@ class NativeRows:
                 raise InvalidChunk("premature end of stream")
         except Exception as error:  # pylint: disable=broad-except
             failed = _as_the_library(error)
-        keys, rows = carry.take(
-            self._column_of, _contents, Cell, from_micros, self._versions
-        )
+        rows = self._how.rows(carry)
         self._last = carry.last
-        yield zip(keys, rows)
+        yield rows
         if failed is not None:
             raise failed
 
 
-def _requests(table, keys, ranges, row_filter, most: int) -> list[ReadRowsRequest]:
+class _Itself:
+    """A filter, told from another by which it is and not by what it holds."""
+
+    __slots__ = ("filter",)
+
+    def __init__(self, row_filter) -> None:
+        self.filter = row_filter
+
+    def __eq__(self, other) -> bool:
+        return self.filter is other.filter
+
+    def __hash__(self) -> int:
+        return id(self.filter)
+
+
+@functools.lru_cache(maxsize=1024)
+def _alike(table_name: str, app_profile_id: str, asked: _Itself) -> tuple[bytes, bytes]:
+    """What every request of a table with a filter holds before its keys, and after."""
+    kept = None if asked.filter is None else asked.filter._to_pb()
+    kept = kept if kept is None else type(kept).pb(kept)
+    ending = _REQUEST(app_profile_id=app_profile_id, filter=kept)
+    return (
+        _REQUEST(table_name=table_name).SerializeToString(),
+        ending.SerializeToString(),
+    )
+
+
+@functools.lru_cache(maxsize=1024)
+def _metadata(info, table_name: str, app_profile_id: str) -> channel.Metadata:
+    """What the library tells of itself, `info`, and of whom a request is for."""
+    route = {"table_name": table_name, "app_profile_id": app_profile_id}
+    return (
+        gapic_v1.routing_header.to_grpc_metadata(route),
+        info.to_grpc_metadata(),
+    )
+
+
+def _requests(table, keys, ranges, row_filter, most: int) -> list[bytes]:
     """
     The requests one read goes out as: its `ranges` in one, or its keys, each once and
     ascending, cut evenly into at most `IN_FLIGHT` requests of `LEAST_KEYS` keys or more,
     or into more, each of `most` keys, where that would pass `most`.
     """
     if ranges:
-        return [ReadRowsQuery(row_ranges=ranges, row_filter=row_filter)._to_pb(table)]
+        asked = ReadRowsQuery(row_ranges=ranges, row_filter=row_filter)
+        return [ReadRowsRequest.serialize(asked._to_pb(table))]
     keys = sorted(set(keys))
     count = min(IN_FLIGHT, -(-len(keys) // LEAST_KEYS))
     size = min(-(-len(keys) // count), most)
-    # Built of its own fields, a request costs a fifth of one a `ReadRowsQuery` makes.
-    kept = None if row_filter is None else row_filter._to_pb()
-    row_set = RowSet.pb()
+    before, after = _alike(table.table_name, table.app_profile_id, _Itself(row_filter))
     return [
-        ReadRowsRequest(
-            table_name=table.table_name,
-            app_profile_id=table.app_profile_id,
-            rows=RowSet.wrap(row_set(row_keys=run)),
-            filter=kept,
-        )
+        before + _REQUEST(rows=_ROW_SET(row_keys=run)).SerializeToString() + after
         for run in key_batches(keys, size)
     ]
 
@@ -292,16 +319,17 @@ def read(
     `versions` is how many of each column's newest cells `row_filter` keeps, None for
     every one, so a row's cut tells when it lacks one it needs.
     """
-    tries = _Tries.of(table)
+    named = (table.table_name, table.app_profile_id or "")
+    how = _How(
+        table.client,
+        _metadata(table.client.client_info, *named),
+        _Tries.of(table),
+        column_of=_Column.of if whole else _Column.apart,
+        versions=versions or 0,
+    )
     requests = [
-        NativeRows(
-            request,
-            table.client,
-            tries,
-            column_of=_Column.of if whole else _Column.apart,
-            versions=versions or 0,
-        )
-        for request in _requests(table, keys, ranges, row_filter, most)
+        NativeRows(body, how)
+        for body in _requests(table, keys, ranges, row_filter, most)
     ]
     found: dict[bytes, _rowdecode.Row] = {}
     try:

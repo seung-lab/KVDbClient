@@ -231,7 +231,10 @@ class ForkMixin(ABC):
         return any(held)
 
     def _ask_upstream(self, ask: typing.Callable[[Upstream], T]) -> list[T]:
-        """`ask` of each table above this fork, all at once on the read pool."""
+        """`ask` of each table above this fork, all at once."""
+        if self.takes_turns:
+            asked = (functools.partial(ask, one) for one in self._upstream())
+            return overlap.together(*asked)
         return list(self._pool.map(ask, self._upstream()))
 
     def _upstream(self) -> typing.Iterator[Upstream]:
@@ -311,14 +314,19 @@ class ForkMixin(ABC):
         self, own_end: dict[str, object], upstream_end: datetime, join, **query
     ) -> dict[bytes, typing.Any]:
         """The rows this table and its source, up to `upstream_end`, give for one query, in
-        key order: one that both hold is `join` of the two. The source's read runs on the
-        pool, and what runs beside this one gets its turns while it is waited for."""
-        upstream = self._pool.submit(
+        key order: one that both hold is `join` of the two. The two reads run side by side,
+        and what runs beside this one gets its turns while they are waited for."""
+        ask_own = functools.partial(super()._read_byte_rows, **own_end, **query)
+        ask_above = functools.partial(
             self._source._read_byte_rows, end_time=upstream_end, **query
         )
-        own = super()._read_byte_rows(**own_end, **query)
-        overlap.until([upstream])
-        above = upstream.result()
+        if self.takes_turns:
+            own, above = overlap.together(ask_own, ask_above)
+        else:
+            upstream = self._pool.submit(ask_above)
+            own = ask_own()
+            overlap.until([upstream])
+            above = upstream.result()
         rows = {**above, **own}
         for key in own.keys() & above.keys():
             rows[key] = join(own[key], above[key])

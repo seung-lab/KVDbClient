@@ -5,6 +5,7 @@ jupyter
 pytest
 pytest-cov
 hypothesis
+cryptography
 greenlet
 build
 twine

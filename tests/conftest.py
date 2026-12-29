@@ -7,6 +7,7 @@ import pytest
 
 from kvdbclient import get_client_class
 from kvdbclient import get_config_class
+from kvdbclient import lanes
 from kvdbclient.bigtable import client as bigtable_client
 from kvdbclient.fork.marker import Hop
 from kvdbclient_testing import backends
@@ -95,6 +96,16 @@ def one_table(backend):
         return made[-1]
 
     return client
+
+
+@pytest.fixture
+def laned():
+    """Calls go over lanes. The test skips where they are not built, and fails there under
+    `KVDBCLIENT_REQUIRE_NATIVE=1`."""
+    if not lanes.usable():
+        if _REQUIRE_NATIVE:
+            pytest.fail("lanes are not built; KVDBCLIENT_REQUIRE_NATIVE=1")
+        pytest.skip("lanes are not built")
 
 
 @pytest.fixture

@@ -11,8 +11,10 @@
 git clone https://github.com/seung-lab/KVDbClient.git
 cd KVDbClient
 pip install -r requirements-dev.txt
-pip install -e .  # compiles the two files in C: run it again after changing one
+pip install -e .  # compiles the three files in C: run it again after changing one
 ```
+
+- `kvdbclient/lanes/_http2.c` is compiled where the headers of nghttp2, 1.33 or later, and OpenSSL, 1.1.1 or later, are found: `apt-get install libnghttp2-dev libssl-dev`.
 
 - The version is derived from the newest git tag by `setuptools_scm`; no file holds it.
 
@@ -23,12 +25,13 @@ pip install -e .  # compiles the two files in C: run it again after changing one
 | `kvdbclient/attributes.py` | every column, its family and its serializer; `from_key` finds one by both |
 | `kvdbclient/serializers.py` | the bytes of each kind of value, and of row keys |
 | `kvdbclient/registry.py` | the backends by name; a client class registers itself as it is defined |
-| `kvdbclient/bigtable/` | the Bigtable client; `rows.py` sends reads and has `rowdecode/`, with `_rowdecode.c`, parse the replies and keep their rows, `utils.py` builds its filters, `fork.py` joins it with fork reads |
+| `kvdbclient/bigtable/` | the Bigtable client; `rows.py` sends reads and has `rowdecode/`, with `_rowdecode.c`, parse the replies and keep their rows, `channel.py` has Google's library ask over the lanes, `utils.py` builds its filters, `fork.py` joins it with fork reads |
 | `kvdbclient/hbase/` | the HBase client, over HBase's REST server |
 | `kvdbclient/fork/` | forks for any backend: the marker that names a fork's sources, the reads through them, the refusals, and where a fork's IDs start |
 | `kvdbclient/safe_time.py` | the newest time below which no edit still writes, which a fork may start from |
 | `kvdbclient/overlap.py` | functions run beside each other on one thread |
 | `kvdbclient/rows.py` | rows as every backend's reads give them, `Cell`, `WholeRow` and `NewestCells`, and `newest_cells`, which cuts many rows at once |
+| `kvdbclient/lanes/`, with `_http2.c` | each thread's own connections, over which the thread that waits for an answer takes it in itself; `lanes.get` asks a host for files over them |
 | `kvdbclient/id_arrays/`, with `_id_arrays.c` | all that sorts, matches, joins and looks up arrays of IDs, for PyChunkedGraph too: numpy's answers, by whichever is the fastest for so many |
 | `kvdbclient/read_scope.py`, `read_cache.py` | `CachedClient`, the stand-in that keeps the rows one run reads, and the rows it keeps |
 | `kvdbclient/extensions.py` | `RootExtension`, behind `client.root_ext` |
@@ -43,10 +46,14 @@ pip install -e .  # compiles the two files in C: run it again after changing one
 | a client keeps nothing it reads | `CachedClient` is an object around a client, never a setting of it |
 | a lock carries the storage server's time | `_set_lock_mutation` on Bigtable; on HBase the server stamps the cell by itself |
 | a lock taken for good is refused to one who lost the row | `lock_root_indefinitely` with `leased=True`, which only passes while the root's newest lock is the operation's own |
-| reads run beside each other never compute at once | `overlap.py`, which gives way only where a read has sent its requests |
-| no part in C is needed | `bigtable/rows.py` raises `ImportError` where the decoder is not built or does not fit Google's library, and the client then reads through that library; `id_arrays` leaves arrays to numpy |
+| functions run beside each other never compute at once | `overlap.py`: one gives way only where it has sent a call, a write or a lock's as much as a read's, or waits for work of others |
+| none of them reads what another writes | whoever begins one beside another; nothing here can tell |
+| no part in C is needed | `bigtable/rows.py` raises `ImportError` where the decoder is not built or does not fit Google's library, and the client then reads through that library; `lanes.usable` tells where calls go over that library's connections instead; `id_arrays` leaves arrays to numpy |
 | an array of IDs is sorted, matched and joined as numpy does it | `tests/test_id_arrays.py`, which asks both, at each size where another way is taken |
 | no caller picks between numpy and another for an array of IDs | `id_arrays` alone knows which is the faster for how many; its callers, here and in PyChunkedGraph, import its functions and not numpy's |
+| a call over a lane gives, and fails with, what one of gRPC's would | `bigtable/channel.py`; `tests/test_channel.py` asks one misbehaving host both ways |
+| no call is sent twice but one its host says it has not taken | `not_taken` in `_http2.c`; which failures are tried again stays Google's library's to say |
+| two threads never use one lane at once, and a child of `fork` never uses its parent's | `enter` in `_http2.c`, by the lane's lock and the process it belongs to; `lanes` makes a child lanes of its own by the same, as a server such as uWSGI runs none of Python's hooks in its workers |
 | a fork never writes a table it was made from | the source's client passes read calls alone, `_ReadOnly` in `fork/client.py` |
 | `client.root_ext` mirrors PyChunkedGraph's rules, which PyChunkedGraph owns | it only reads, and PyChunkedGraph never calls it |
 
@@ -62,6 +69,8 @@ pytest
 
 - Every test of a client runs on each backend: on HBase against a stand-in in the same process, on Bigtable against its emulator, the one at `BIGTABLE_EMULATOR_HOST` or else one the run starts with `gcloud beta emulators bigtable`. With neither, the Bigtable tests are skipped.
 - The tests of the parts in C are skipped where they are not built. `KVDBCLIENT_REQUIRE_NATIVE=1` makes them fail there instead, as in CI.
+- `tests/http2_host.py` is a host that misbehaves as a test tells it to: every test of the connections asks one, never the network.
+- With `KVDB_CONNECTION_PER_THREAD=0` the same tests run over Google's own connections.
 - CI runs them on Python 3.13 with the oldest Google library `pyproject.toml` allows, and on 3.14 with the newest.
 - The `Dockerfile` builds an image that has all of it.
 - `tests/test_stress.py` writes `STRESS_ROW_COUNT` rows and takes `STRESS_LOCK_COUNT` locks, 10,000 and 1,000 unless set.

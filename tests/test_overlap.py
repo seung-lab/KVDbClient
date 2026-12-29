@@ -178,8 +178,24 @@ def test_a_result_asked_inside_a_function_lets_its_caller_go_on():
     assert overlap.begun() == []
 
 
+class _Answer:
+    """An answer that comes to the thread: a wait for it has it, and each of `beside` it."""
+
+    def __init__(self, log: _Log, name: str, *beside: "_Answer") -> None:
+        self._log, self._name, self._beside, self.there = log, name, beside, False
+
+    def done(self) -> bool:
+        return self.there
+
+    def wait(self) -> None:
+        self._log.append(f"{self._name} taken in")
+        for one in (self, *self._beside):
+            one.there = True
+
+
 class TestUntil:
-    """Waiting for work that other threads do, here futures the test ends itself."""
+    """Waiting for work that other threads do, here futures the test ends itself, and for
+    answers that the waiting thread takes in."""
 
     @staticmethod
     def _waiting(log: _Log, name: str, *tasks: Future):
@@ -234,6 +250,45 @@ class TestUntil:
         assert waits == [{mine, its}, {mine}]
         assert log == ["w waits", "me waits", "w has it", "me has it"]
         assert beside.done
+
+    def test_an_answer_keeps_nobody_from_going_on(self):
+        """It is waited for once no function can do anything, and first by who runs."""
+        log = _Log()
+        mine, its = _Answer(log, "mine"), _Answer(log, "its")
+        beside = overlap.beside(self._waiting(log, "w", its))
+        log.reader("me", 2)()
+        assert log == ["w waits", *_in_turn("me", 2)]
+        with overlap.beside(log.reader("r", 1)):
+            self._waiting(log, "me", mine)()
+        assert log[5:] == [
+            *("r0 sent", "me waits", "r0 rows"),
+            *("mine taken in", "me has it"),
+        ]
+        assert beside.result() == "w" and log[-2:] == ["its taken in", "w has it"]
+
+    def test_an_answer_taken_in_with_another_is_not_waited_for(self):
+        log = _Log()
+        its = _Answer(log, "its")
+        beside = overlap.beside(self._waiting(log, "w", its))
+        self._waiting(log, "me", _Answer(log, "mine", its), its)()
+        assert "its taken in" not in log and beside.result() == "w"
+
+    def test_the_work_of_others_is_waited_for_before_an_answer(self, monkeypatch):
+        """The answer keeps meanwhile, and what the work was for goes on at its end."""
+        log, task = _Log(), Future()
+
+        def ending(tasks, return_when):
+            assert list(tasks) == [task] and return_when == futures.FIRST_COMPLETED
+            log.append("work ends")
+            task.set_result(None)
+
+        monkeypatch.setattr(overlap.futures, "wait", ending)
+        beside = overlap.beside(self._waiting(log, "w", task))
+        self._waiting(log, "me", _Answer(log, "mine"))()
+        assert beside.done and log == [
+            *("w waits", "me waits", "work ends", "w has it"),
+            *("mine taken in", "me has it"),
+        ]
 
     def test_a_result_waits_for_what_its_function_waits_for(self, turns):
         log, task = _Log(), Future()

@@ -57,6 +57,16 @@ READS = {
 }
 
 
+@pytest.fixture(params=["in turns", "by threads"])
+def beside(request, monkeypatch, fork) -> None:
+    """How a fork reads its own table and its source beside each other."""
+    if request.param == "by threads":
+        monkeypatch.setattr(type(fork), "takes_turns", False)
+    elif not fork.takes_turns:
+        pytest.skip("no turns without lanes and greenlet")
+
+
+@pytest.mark.usefixtures("beside")
 @pytest.mark.parametrize("read", READS.values(), ids=READS.keys())
 def test_a_fork_merges_many_rows_in_key_order(source, fork, read):
     for node in (2, 4, 6):
