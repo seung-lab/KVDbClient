@@ -28,7 +28,7 @@ def test_requests_one_after_another_share_a_connection(client, monkeypatch):
     monkeypatch.setattr(
         HTTPConnection, "connect", lambda one: made.append(one) or connect(one)
     )
-    assert [int(client.create_operation_id()) for _ in range(3)] == [1, 2, 3]
+    assert len({int(client.create_operation_id()) for _ in range(3)}) == 3
     assert made == []
 
 

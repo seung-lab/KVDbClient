@@ -6,10 +6,10 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
-from . import attributes
-from . import basetypes
-from .utils import TICK
-from .utils import get_valid_timestamp
+from .. import attributes
+from ..base import OperationRow
+from ..utils import TICK
+from ..utils import get_valid_timestamp
 
 _LOGS = attributes.OperationLogs
 #: Statuses after which an edit writes nothing; any other, or none, may still write.
@@ -20,7 +20,8 @@ FINISHED = frozenset(
         _LOGS.StatusCodes.WRITE_FAILED.value,
     }
 )
-#: How many op ids one read of the op log covers.
+#: How many op ids the first read of the op log covers, over all rows; each read after
+#: it covers twice as many as the one before.
 PAGE = 1000
 #: How long a waiting search sleeps between reads.
 POLL = timedelta(seconds=10)
@@ -39,36 +40,50 @@ class Edit(typing.NamedTuple):
         return self.status not in FINISHED
 
 
-def _read(client, low: int, high: int) -> list[Edit]:
-    """The edits logged under op ids `low` to `high`, in id order."""
-    ids = np.arange(low, high + 1, dtype=basetypes.OPERATION_ID)
+def _read(
+    client, ids: dict[OperationRow, np.ndarray]
+) -> dict[OperationRow, list[Edit]]:
+    """The edits logged under each row's op ids `ids`, by one read."""
     fields = [_LOGS.Status, _LOGS.OperationTimeStamp, _LOGS.RootID]
-    logs = client.read_log_entries(operation_ids=ids, properties=fields)
-    return [
-        Edit(log["timestamp"], log.get(_LOGS.Status)) for _, log in sorted(logs.items())
-    ]
+    asked = np.concatenate(list(ids.values()))
+    logs = client.read_log_entries(operation_ids=asked, properties=fields)
+    return {
+        row: [
+            Edit(logs[one]["timestamp"], logs[one].get(_LOGS.Status))
+            for one in its
+            if one in logs
+        ]
+        for row, its in ids.items()
+    }
 
 
 def _still_writing(client, settled: datetime, floor: datetime) -> list[datetime]:
     """Op times from `floor` to `settled` of edits not yet finished.
 
     Edits older than `floor` have finished or died. Op logs are read back from the
-    newest id, and an edit older than `floor` by `SETTLE` ends the walk: every lower id
-    took its op id earlier, so it began before `floor`.
+    newest id of each row that counts them, all rows at once, and an edit older than
+    `floor` by `SETTLE` ends its row's walk: every lower id of the row was handed out
+    earlier, so its edit began before `floor`.
     """
     if settled < floor:
         return []
-    high = int(client.get_max_operation_id())
-    found = []
-    while high > 0:
-        low = max(1, high - PAGE + 1)
-        edits = _read(client, low, high)
+    left, page, found = client.operation_counts(), PAGE, []
+    while left:
+        each = max(1, page // len(left))
+        lows = {row: max(1, high - each + 1) for row, high in left.items()}
+        edits = _read(client, {row: row.ids(lows[row], left[row]) for row in left})
         found += [
-            e.op_time for e in edits if e.unfinished and floor <= e.op_time <= settled
+            e.op_time
+            for its in edits.values()
+            for e in its
+            if e.unfinished and floor <= e.op_time <= settled
         ]
-        if any(e.op_time < floor - SETTLE for e in edits):
-            break
-        high = low - 1
+        left = {
+            row: lows[row] - 1
+            for row, its in edits.items()
+            if lows[row] > 1 and all(e.op_time >= floor - SETTLE for e in its)
+        }
+        page *= 2
     return found
 
 

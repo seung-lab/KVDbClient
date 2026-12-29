@@ -221,8 +221,8 @@ def test_renewing_a_superseded_root_lock_fails(client):
 
 
 def test_a_user_filter_keeps_that_user_s_ops(client):
-    write_log(client, client.create_operation_id(), user="alice")
-    write_log(client, client.create_operation_id(), user="bob")
+    write_log(client, 1, user="alice")
+    write_log(client, 2, user="bob")
     assert set(client.read_log_entries(user_id="alice")) == {1}
 
 

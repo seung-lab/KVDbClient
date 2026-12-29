@@ -27,8 +27,7 @@ pip install -e .  # compiles the three files in C: run it again after changing o
 | `kvdbclient/registry.py` | the backends by name; a client class registers itself as it is defined |
 | `kvdbclient/bigtable/` | the Bigtable client; `rows.py` sends reads and has `rowdecode/`, with `_rowdecode.c`, parse the replies and keep their rows, `channel.py` has Google's library ask over the lanes, `utils.py` builds its filters, `fork.py` joins it with fork reads |
 | `kvdbclient/hbase/` | the HBase client, over HBase's REST server |
-| `kvdbclient/fork/` | forks for any backend: the marker that names a fork's sources, the reads through them, the refusals, and where a fork's IDs start |
-| `kvdbclient/safe_time.py` | the newest time below which no edit still writes, which a fork may start from |
+| `kvdbclient/fork/` | forks for any backend: the marker that names a fork's sources, the reads through them, the refusals, and where a fork's IDs start; `safe_time.py`, the newest time below which no edit still writes, which a fork may start from |
 | `kvdbclient/overlap.py` | functions run beside each other on one thread |
 | `kvdbclient/rows.py` | rows as every backend's reads give them, `Cell`, `WholeRow` and `NewestCells`, and `newest_cells`, which cuts many rows at once |
 | `kvdbclient/lanes/`, with `_http2.c` | each thread's own connections, over which the thread that waits for an answer takes it in itself; `lanes.get` asks a host for files over them |
@@ -43,6 +42,9 @@ pip install -e .  # compiles the three files in C: run it again after changing o
 | every backend keeps one contract | the abstract methods of `base.py`, and the tests, each of which runs on every backend |
 | a value is written and read by its column's serializer | `attributes.py`: a column carries it, and no backend picks one |
 | an ID is given out once | the counter's row is counted up by the store in one step, `_get_ids_range` of each backend |
+| no row is asked by every edit of a table that asks for it | whoever opens the table sets `sharded_operation_ids` on its client: `create_operation_id` in `base.py` then counts over 256 rows, one drawn for each, as the IDs of new roots are; one row counts any other table's |
+| two rows that count operations never give out one ID | each has a range of its own, opened by its number, `OperationRow` in `base.py` |
+| no reader takes operation IDs for an order or a time | only `fork/safe_time.py`, which rests on this: of one row, a lower ID was given out earlier |
 | a client keeps nothing it reads | `CachedClient` is an object around a client, never a setting of it |
 | a lock carries the storage server's time | `_set_lock_mutation` on Bigtable; on HBase the server stamps the cell by itself |
 | a lock taken for good is refused to one who lost the row | `lock_root_indefinitely` with `leased=True`, which only passes while the root's newest lock is the operation's own |

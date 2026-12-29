@@ -152,6 +152,7 @@ client.write([RowsAlike(node_ids, {Hierarchy.Parent: np.uint64(7)}, time_stamp)]
 |---|---|
 | every backend keeps one contract | a program does not have to know which store it runs on |
 | an ID is given out once, however many ask at a time | two parts of a graph under one ID could not be told apart |
+| an operation's ID tells it from every other, and nothing of its order or its time | how IDs are handed out can change, and an edit that waited is made after others asked later |
 | a client keeps nothing it reads, unless a run asks for it | another user of the client would be given rows that have changed since |
 | a lock carries the time of the storage server | machines whose clocks differ agree on when it was taken; whether it has run out is still told by the clock of the one that asks |
 

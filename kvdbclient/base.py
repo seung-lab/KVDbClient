@@ -1,3 +1,4 @@
+import secrets
 import sys
 import time
 import typing
@@ -49,6 +50,45 @@ DEFAULT_COLUMN_FAMILIES = [
 
 # A root chunk counts its ids over this many rows, so concurrent edits rarely share one.
 COUNTER_SHARDS = 2**8
+# The bits of an operation id that count the operations of one row, below its number.
+OPERATION_COUNT_BITS = 44
+
+
+class OperationRow(typing.NamedTuple):
+    """
+    One of the rows that operation ids are counted in. Its `number` opens each id it hands
+    out, so none is another row's, and those of row 0 are the lowest.
+    """
+
+    number: int
+
+    @property
+    def key(self) -> bytes:
+        """The row's key in storage."""
+        key = attributes.OperationLogs.key
+        return key + b"_%d" % self.number if self.number else key
+
+    def ids(self, low: int, high: int) -> np.ndarray:
+        """The ids of its counts `low` to `high`, ascending."""
+        if high >> OPERATION_COUNT_BITS:
+            raise RuntimeError(f"{self.key} has handed out all of its operation ids")
+        first = self.number << OPERATION_COUNT_BITS
+        return np.arange(first + low, first + high + 1, dtype=basetypes.OPERATION_ID)
+
+
+#: Every row that counts operations. Row 0 counts a table's, or in its place, for a client
+#: with `sharded_operation_ids`, all the others: the store adds to one row one ask after
+#: another.
+OPERATION_ROWS = tuple(OperationRow(number) for number in range(COUNTER_SHARDS + 1))
+#: The first number above every operation id, below 2**53 and below every node's id.
+OPERATION_IDS_END = np.uint64(len(OPERATION_ROWS) << OPERATION_COUNT_BITS)
+
+
+def _drawn_shard() -> int:
+    """One of the `COUNTER_SHARDS` rows that ids are counted over, by the system's
+    randomness: by numpy's, the processes forked from one server would all draw alike.
+    """
+    return secrets.randbelow(COUNTER_SHARDS)
 
 
 def counter_key(chunk_id) -> bytes:
@@ -822,14 +862,11 @@ class SimpleClient(ABC):
         return log_record, _flatten_log(log_record)
 
     def _read_log_rows(self, operation_ids, **filters):
-        """The log rows of `operation_ids`, or of every operation id issued when None."""
+        """The log rows of `operation_ids`, or of every operation when None."""
         if operation_ids is not None:
             return self.read_nodes(node_ids=operation_ids, **filters)
         return self.read_nodes(
-            start_id=np.uint64(0),
-            end_id=self.get_max_operation_id(),
-            end_id_inclusive=True,
-            **filters,
+            start_id=np.uint64(0), end_id=OPERATION_IDS_END, **filters
         )
 
     def read_log_entries(
@@ -990,6 +1027,10 @@ class ClientWithIDGen(SimpleClient):
     Eg., Big Table row cells can be used to generate unique IDs.
     """
 
+    #: Whether it counts operations over many rows, so that no row is asked by every edit.
+    #: Whoever opens a table sets it, where that table asks for it.
+    sharded_operation_ids = False
+
     @abstractmethod
     def _get_ids_range(self, key: bytes, size: int) -> typing.Tuple:
         """Atomically increment counter and return (min, max) range."""
@@ -1028,13 +1069,36 @@ class ClientWithIDGen(SimpleClient):
         value = self._read_counter(counter_key(chunk_id))
         return chunk_id | basetypes.SEGMENT_ID.type(value)
 
-    def create_operation_id(self):
+    def create_operation_id(self) -> np.uint64:
         """The ID of a new operation, given to no other, and below every node's: the rows
-        of both are keyed by their IDs. IDs of operations are in no order to rely on."""
-        return self._get_ids_range(attributes.OperationLogs.key, 1)[1]
+        of both are keyed by their IDs. One row counts them, each ID above the one before;
+        with `sharded_operation_ids` they are in no order, so none is to be relied on. Who
+        asks logs the operation within `safe_time.SETTLE`, or never."""
+        number = 1 + _drawn_shard() if self.sharded_operation_ids else 0
+        return self._count_operations(OPERATION_ROWS[number], 1)[0]
 
-    def get_max_operation_id(self):
-        return self._read_counter(attributes.OperationLogs.key)
+    def _count_operations(self, row: OperationRow, count: int) -> np.ndarray:
+        """The next `count` operation IDs of `row`."""
+        return row.ids(*map(int, self._get_ids_range(row.key, count)))
+
+    def operation_counts(self) -> dict[OperationRow, int]:
+        """How many operation IDs each row has handed out, by one read; none of a row that
+        has handed out none."""
+        counter = attributes.Concurrency.Counter
+        keys = [row.key for row in OPERATION_ROWS]
+        held = self._read_byte_rows(row_keys=keys, columns=counter, latest=True)
+        counts = {
+            row: int(held[row.key][0].value)
+            for row in OPERATION_ROWS
+            if row.key in held
+        }
+        return {row: count for row, count in counts.items() if count}
+
+    def get_max_operation_id(self) -> np.uint64:
+        """The highest operation ID handed out, by any row; zero for none."""
+        counts = self.operation_counts().items()
+        highest = [row.ids(count, count)[0] for row, count in counts]
+        return max(highest, default=np.uint64(0))
 
     def _read_counter(self, key: bytes):
         """The newest value of the id counter in row `key`; zero when it holds none."""
@@ -1047,9 +1111,7 @@ class ClientWithIDGen(SimpleClient):
     ) -> np.ndarray:
         n_counters = np.uint64(COUNTER_SHARDS)
         counter = (
-            np.uint64(counter % n_counters)
-            if counter
-            else np.uint64(np.random.randint(0, n_counters))
+            np.uint64(counter % n_counters) if counter else np.uint64(_drawn_shard())
         )
         min_, max_ = self._get_ids_range(
             key=counter_shard_key(chunk_id, counter), size=size
