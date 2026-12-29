@@ -118,6 +118,7 @@ client.unlock_root(node, operation_id=5)
 
 - A lock lasts 3 minutes, unless the client is made with another time. One can also be taken for good, until it is unlocked, so that nobody meets a half-written row.
 - Before it locks for good, an operation can ask that its own lock is still the newest. If it lost the row in between, even for a moment, it is refused.
+- Once its work is done, `release_root` lets go of both.
 
 #### Write one cell from several places
 - Of two plain writes of one cell the later one stays. Writers that can meet at a cell and hold no lock in common each write a `SharedCell` in its place, and what each of them wrote stays.

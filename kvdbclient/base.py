@@ -526,6 +526,17 @@ class SimpleClient(ABC):
             serialize_uint64(root_id), operation_id
         )
 
+    def release_root(self, root_id: np.uint64, operation_id: np.uint64) -> bool:
+        """
+        Unlocks root node of both locks of operation_id, once what it locked the node for
+        indefinitely is done. False, and neither is let go of, where it does not hold it
+        so. A lock another operation has on the node stays.
+        """
+        held = bool(self.unlock_indefinitely_locked_root(root_id, operation_id))
+        if held:
+            self.unlock_root(root_id, operation_id)
+        return held
+
     @abstractmethod
     def renew_lock(self, node_id, operation_id):
         """Renews existing node lock with operation_id for extended time."""

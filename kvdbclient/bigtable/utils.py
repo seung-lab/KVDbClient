@@ -298,6 +298,23 @@ def get_held_lock_filter(
     return RowFilterChain(_held_by(lock_column, operation_id))
 
 
+def get_both_held_filter(
+    lock_column, indefinite_lock_column, operation_id: np.uint64
+) -> ConditionalRowFilter:
+    """Yields cells only while `operation_id` holds the row's indefinite lock, and its
+    temporal lock is the operation's too, expired or not, or gone."""
+    held = get_held_lock_filter(indefinite_lock_column, operation_id)
+    return ConditionalRowFilter(
+        predicate_filter=get_held_lock_filter(lock_column, operation_id),
+        true_filter=held,
+        false_filter=ConditionalRowFilter(
+            predicate_filter=_exact_column_filter(lock_column),
+            true_filter=BlockAllFilter(True),
+            false_filter=held,
+        ),
+    )
+
+
 def get_renew_lock_filter(
     lock_column: attributes._Attribute, operation_id: np.uint64
 ) -> ConditionalRowFilter:

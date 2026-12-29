@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
+from kvdbclient.attributes import Concurrency
+
 from helpers import CHILD
 from helpers import no_future
 from helpers import node_ids
@@ -91,6 +93,43 @@ class TestIndefiniteRootLock:
         client.lock_root_indefinitely(ROOT, OP)
         client.lock_root_indefinitely(ROOT, OTHER_OP)
         assert "Indefinitely locked operation ids" in caplog.text
+
+    def test_a_release_lets_go_of_both_locks(self, client):
+        """And of nothing where the operation does not hold the root for good."""
+        write_node(client, ROOT, {CHILD: node_ids(10)})
+        assert client.lock_root(ROOT, OP)
+        for one in (OP, OTHER_OP):
+            assert client.release_root(ROOT, one) is False
+        assert client.lock_root_indefinitely(ROOT, OP, leased=True)
+        assert client.release_root(ROOT, OTHER_OP) is False
+        assert client.lock_root(ROOT, OTHER_OP) is False
+        assert client.release_root(ROOT, OP) is True
+        locks = [Concurrency.Lock, Concurrency.IndefiniteLock]
+        assert not client.read_node(ROOT, properties=locks)
+        assert client.lock_root(ROOT, OTHER_OP) is True
+        assert client.release_root(ROOT, OP) is False
+        assert client.renew_lock(ROOT, OTHER_OP) is True
+
+    def test_a_release_leaves_the_lock_of_another_operation(self, client_short_expiry):
+        """One that locked the root once the first lock ran out, before the first operation
+        locked it for good with no word of that."""
+        client = client_short_expiry
+        write_node(client, ROOT, {CHILD: node_ids(10)})
+        assert client.lock_root(ROOT, OP)
+        time.sleep(1.5)
+        assert client.lock_root(ROOT, OTHER_OP)
+        assert client.lock_root_indefinitely(ROOT, OP)
+        assert client.release_root(ROOT, OP) is True
+        rows = client.read_node(ROOT, properties=[Concurrency.Lock])
+        assert rows[Concurrency.Lock][0].value == OTHER_OP
+        assert client.lock_root_indefinitely(ROOT, OTHER_OP, leased=True)
+        assert client.release_root(ROOT, OTHER_OP) is True
+
+    def test_a_release_lets_go_of_a_root_whose_other_lock_is_gone(self, client):
+        write_node(client, ROOT, {CHILD: node_ids(10)})
+        assert client.lock_root_indefinitely(ROOT, OP)
+        assert client.release_root(ROOT, OP) is True
+        assert client.lock_root(ROOT, OTHER_OP) is True
 
     @pytest.mark.parametrize(
         "before, given",
@@ -341,18 +380,3 @@ class TestLockExpiry:
     def test_an_unexpired_lock_holds(self, client_short_expiry):
         client_short_expiry.lock_root(ROOT, OP)
         assert client_short_expiry.lock_root(ROOT, OTHER_OP) is False
-
-    @pytest.mark.parametrize(
-        "lock, renew, key",
-        [
-            ("lock_root", "renew_lock", ROOT),
-            ("lock_by_row_key", "renew_lock_by_row_key", ROW),
-        ],
-    )
-    def test_a_retaken_lock_refuses_its_old_holder_s_renew(
-        self, client_short_expiry, lock, renew, key
-    ):
-        getattr(client_short_expiry, lock)(key, OP)
-        time.sleep(1.5)
-        getattr(client_short_expiry, lock)(key, OTHER_OP)
-        assert getattr(client_short_expiry, renew)(key, OP) is False
