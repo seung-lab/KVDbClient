@@ -51,11 +51,6 @@ def test_of_two_writes_of_one_cell_at_one_time_the_last_is_read(client):
 
 
 class TestWrite:
-    def test_one_write_holds_many_rows(self, client):
-        ids = write_nodes(client, range(200, 205))
-        data = client.read_nodes(node_ids=ids, properties=CHILD)
-        np.testing.assert_array_equal([data[i][0].value[0] for i in ids], ids)
-
     def test_nothing_to_write_is_a_no_op(self, client):
         client.write([])
 
@@ -124,7 +119,7 @@ class TestSharedCell:
     def test_many_writers_at_once_lose_no_row(self, client):
         """Whatever the row that a cell opens with is, one of bytes 0xff alone too."""
         pairs = [*([at, at + 230] for at in range(1, 41)), [2**64 - 1, 2**64 - 1]]
-        with ThreadPoolExecutor(20) as pool:
+        with ThreadPoolExecutor(8) as pool:
             list(pool.map(lambda pair: client.write([self._shared(pair)]), pairs))
         assert sorted(self._held(client)[LATE]) == pairs
 

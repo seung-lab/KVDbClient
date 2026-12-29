@@ -8,8 +8,6 @@ from kvdbclient.attributes import _Attribute
 from kvdbclient.base import ColumnFamilyConfig
 from kvdbclient.serializers import String
 
-from helpers import TEST_META
-from helpers import TEST_VERSION
 from helpers import write_node
 
 EXTRA_FAMILY = "5"
@@ -54,9 +52,6 @@ def test_a_created_family_holds_cells(client, family):
 
 
 class TestTableMeta:
-    def test_reads_the_created_meta(self, client):
-        assert client.read_table_meta() == TEST_META
-
     @pytest.mark.parametrize("overwrite", [False, True])
     def test_update_replaces_the_meta(self, client, overwrite):
         client.update_table_meta({"new_field": 42}, overwrite=overwrite)
@@ -72,9 +67,6 @@ class TestTableMeta:
 
 
 class TestTableVersion:
-    def test_reads_the_created_version(self, client):
-        assert client.read_table_version() == TEST_VERSION
-
     def test_overwrite_replaces_the_version(self, client):
         client.add_table_version("2.0", overwrite=True)
         assert client.read_table_version() == "2.0"

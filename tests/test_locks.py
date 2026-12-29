@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from kvdbclient.attributes import Concurrency
+from kvdbclient.serializers import serialize_uint64
+from kvdbclient.utils import get_valid_timestamp
 
 from helpers import CHILD
 from helpers import no_future
@@ -18,7 +20,18 @@ from helpers import write_node
 ROOT, OTHER_ROOT = np.uint64(100), np.uint64(200)
 ROOTS = [ROOT, OTHER_ROOT]
 OP, OTHER_OP = np.uint64(1), np.uint64(2)
-ROW, OTHER_ROW = b"chunk\x01\x02\x03", b"chunk_b"
+ROW = b"chunk\x01\x02\x03"
+ROWS = [ROW, b"chunk_b"]
+AN_HOUR = timedelta(hours=1)
+
+
+def lock_since(client, key, operation_id, age: timedelta) -> None:
+    """The lock of an operation that took it `age` ago and has not let go of it: on a root,
+    or on the row a key in bytes is of."""
+    row_key = key if isinstance(key, bytes) else serialize_uint64(key)
+    taken = get_valid_timestamp(None) - age
+    held = client.mutate_row(row_key, {Concurrency.Lock: operation_id}, taken)
+    client.write([held])
 
 
 def year_2000(_timestamp=None) -> datetime:
@@ -26,74 +39,87 @@ def year_2000(_timestamp=None) -> datetime:
     return datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
-class TestRootLock:
-    def test_an_unheld_root_locks(self, client):
-        assert client.lock_root(ROOT, OP) is True
+#: Each kind of lock: how it is taken and let go of, and two keys it is taken on.
+LOCKS = {
+    "root": ("lock_root", "unlock_root", ROOTS),
+    "root for good": (
+        "lock_root_indefinitely",
+        "unlock_indefinitely_locked_root",
+        ROOTS,
+    ),
+    "row": ("lock_by_row_key", "unlock_by_row_key", ROWS),
+    "row, none for good": (
+        "lock_by_row_key_with_indefinite",
+        "unlock_by_row_key",
+        ROWS,
+    ),
+    "row for good": (
+        "lock_by_row_key_indefinitely",
+        "unlock_indefinitely_locked_by_row_key",
+        ROWS,
+    ),
+}
+#: Each lock that runs out: how it is taken and renewed, and what it is taken on.
+by_each_that_runs_out = pytest.mark.parametrize(
+    "lock, renew, key",
+    [
+        ("lock_root", "renew_lock", ROOT),
+        ("lock_by_row_key", "renew_lock_by_row_key", ROW),
+    ],
+    ids=["root", "row"],
+)
 
-    def test_a_held_root_refuses_another_op(self, client):
-        client.lock_root(ROOT, OP)
-        assert client.lock_root(ROOT, OTHER_OP) is False
 
-    def test_roots_lock_independently(self, client):
-        client.lock_root(ROOT, OP)
-        assert client.lock_root(OTHER_ROOT, OTHER_OP) is True
+@pytest.mark.parametrize("lock, unlock, keys", LOCKS.values(), ids=LOCKS)
+def test_a_lock_is_one_operation_s_until_it_lets_go(client, lock, unlock, keys):
+    lock, unlock = getattr(client, lock), getattr(client, unlock)
+    key, other_key = keys
+    assert lock(key, OP) is True
+    assert lock(key, OTHER_OP) is False
+    assert lock(other_key, OTHER_OP) is True
+    unlock(key, OTHER_OP)
+    assert lock(key, OTHER_OP) is False
+    unlock(key, OP)
+    assert lock(key, OTHER_OP) is True
 
-    def test_an_indefinite_lock_refuses_it(self, client):
-        client.lock_root_indefinitely(ROOT, OP)
-        assert client.lock_root(ROOT, OTHER_OP) is False
 
-    def test_unlock_frees_it_for_another_op(self, client):
-        client.lock_root(ROOT, OP)
-        client.unlock_root(ROOT, OP)
-        assert client.lock_root(ROOT, OTHER_OP) is True
+@by_each_that_runs_out
+def test_a_lock_is_renewed_by_its_holder_alone(client, lock, renew, key):
+    lock, renew = getattr(client, lock), getattr(client, renew)
+    assert renew(key, OP) is False
+    assert lock(key, OP) is True
+    assert renew(key, OP) is True
+    assert renew(key, OTHER_OP) is False
 
-    def test_unlock_by_another_op_keeps_it(self, client):
-        client.lock_root(ROOT, OP)
-        client.unlock_root(ROOT, OTHER_OP)
-        assert client.lock_root(ROOT, OTHER_OP) is False
 
-    def test_renew_by_its_holder_succeeds(self, client):
-        client.lock_root(ROOT, OP)
-        assert client.renew_lock(ROOT, OP) is True
+@pytest.mark.parametrize(
+    "for_good, lock, key",
+    [
+        ("lock_root_indefinitely", "lock_root", ROOT),
+        ("lock_by_row_key_indefinitely", "lock_by_row_key_with_indefinite", ROW),
+    ],
+    ids=["root", "row"],
+)
+def test_a_lock_for_good_refuses_one_that_runs_out(client, for_good, lock, key):
+    assert getattr(client, for_good)(key, OP) is True
+    assert getattr(client, lock)(key, OTHER_OP) is False
 
-    def test_renew_by_another_op_fails(self, client):
-        client.lock_root(ROOT, OP)
-        assert client.renew_lock(ROOT, OTHER_OP) is False
 
-    def test_renew_of_a_root_nobody_locked_fails(self, client):
-        assert client.renew_lock(ROOT, OP) is False
-
-    def test_a_refusal_logs_the_holders_at_debug(self, client, caplog):
-        caplog.set_level(logging.DEBUG, logger=client.logger.name)
-        client.lock_root(ROOT, OP)
-        client.lock_root(ROOT, OTHER_OP)
-        assert "Locked operation ids" in caplog.text
+@pytest.mark.parametrize(
+    "lock, said",
+    [
+        ("lock_root", "Locked operation ids"),
+        ("lock_root_indefinitely", "Indefinitely locked operation ids"),
+    ],
+)
+def test_a_refusal_logs_the_holders_at_debug(client, caplog, lock, said):
+    caplog.set_level(logging.DEBUG, logger=client.logger.name)
+    for operation in (OP, OTHER_OP):
+        getattr(client, lock)(ROOT, operation)
+    assert said in caplog.text
 
 
 class TestIndefiniteRootLock:
-    def test_an_unheld_root_locks(self, client):
-        assert client.lock_root_indefinitely(ROOT, OP) is True
-
-    def test_a_held_root_refuses_another_op(self, client):
-        client.lock_root_indefinitely(ROOT, OP)
-        assert client.lock_root_indefinitely(ROOT, OTHER_OP) is False
-
-    def test_unlock_frees_it_for_another_op(self, client):
-        client.lock_root_indefinitely(ROOT, OP)
-        client.unlock_indefinitely_locked_root(ROOT, OP)
-        assert client.lock_root_indefinitely(ROOT, OTHER_OP) is True
-
-    def test_unlock_by_another_op_keeps_it(self, client):
-        client.lock_root_indefinitely(ROOT, OP)
-        client.unlock_indefinitely_locked_root(ROOT, OTHER_OP)
-        assert client.lock_root_indefinitely(ROOT, OTHER_OP) is False
-
-    def test_a_refusal_logs_the_holders_at_debug(self, client, caplog):
-        caplog.set_level(logging.DEBUG, logger=client.logger.name)
-        client.lock_root_indefinitely(ROOT, OP)
-        client.lock_root_indefinitely(ROOT, OTHER_OP)
-        assert "Indefinitely locked operation ids" in caplog.text
-
     def test_a_release_lets_go_of_both_locks(self, client):
         """And of nothing where the operation does not hold the root for good."""
         write_node(client, ROOT, {CHILD: node_ids(10)})
@@ -110,13 +136,11 @@ class TestIndefiniteRootLock:
         assert client.release_root(ROOT, OP) is False
         assert client.renew_lock(ROOT, OTHER_OP) is True
 
-    def test_a_release_leaves_the_lock_of_another_operation(self, client_short_expiry):
+    def test_a_release_leaves_the_lock_of_another_operation(self, client):
         """One that locked the root once the first lock ran out, before the first operation
         locked it for good with no word of that."""
-        client = client_short_expiry
         write_node(client, ROOT, {CHILD: node_ids(10)})
-        assert client.lock_root(ROOT, OP)
-        time.sleep(1.5)
+        lock_since(client, ROOT, OP, AN_HOUR)
         assert client.lock_root(ROOT, OTHER_OP)
         assert client.lock_root_indefinitely(ROOT, OP)
         assert client.release_root(ROOT, OP) is True
@@ -143,17 +167,16 @@ class TestIndefiniteRootLock:
         ],
     )
     def test_with_leased_only_the_holder_of_the_newest_lock_gets_it(
-        self, client_short_expiry, before, given
+        self, client, before, given
     ):
-        client = client_short_expiry
         # A root has children, whoever holds it.
         write_node(client, ROOT, {CHILD: node_ids(10)})
         if before == "another holds it":
             client.lock_root(ROOT, OTHER_OP)
-        elif before != "nobody locked it":
+        elif before == "it holds it":
             assert client.lock_root(ROOT, OP)
-        if before == "its lock expired" or "since" in before:
-            time.sleep(client._lock_expiry.total_seconds() + 0.1)
+        elif before != "nobody locked it":
+            lock_since(client, ROOT, OP, AN_HOUR)
         if "since" in before:
             assert client.lock_root(ROOT, OTHER_OP)
         if before.endswith("let go"):
@@ -167,59 +190,6 @@ class TestIndefiniteRootLock:
         client.lock_root(ROOT, OP)
         assert client.lock_root_indefinitely(ROOT, OP, leased=True) is True
         assert client.lock_root_indefinitely(ROOT, OP, leased=True) is False
-
-
-class TestRowKeyLock:
-    def test_a_held_row_refuses_another_op(self, client):
-        assert client.lock_by_row_key(ROW, OP) is True
-        assert client.lock_by_row_key(ROW, OTHER_OP) is False
-
-    def test_unlock_frees_it_for_another_op(self, client):
-        client.lock_by_row_key(ROW, OP)
-        client.unlock_by_row_key(ROW, OP)
-        assert client.lock_by_row_key(ROW, OTHER_OP) is True
-
-    def test_renew_by_its_holder_succeeds(self, client):
-        client.lock_by_row_key(ROW, OP)
-        assert client.renew_lock_by_row_key(ROW, OP) is True
-
-    def test_renew_by_another_op_fails(self, client):
-        client.lock_by_row_key(ROW, OP)
-        assert client.renew_lock_by_row_key(ROW, OTHER_OP) is False
-
-
-class TestRowKeyLockWithIndefinite:
-    def test_a_clean_row_locks(self, client):
-        assert client.lock_by_row_key_with_indefinite(ROW, OP) is True
-
-    @pytest.mark.parametrize(
-        "hold",
-        ["lock_by_row_key_with_indefinite", "lock_by_row_key_indefinitely"],
-        ids=["temporal", "indefinite"],
-    )
-    def test_either_held_lock_refuses_it(self, client, hold):
-        getattr(client, hold)(ROW, OP)
-        assert client.lock_by_row_key_with_indefinite(ROW, OTHER_OP) is False
-
-
-class TestIndefiniteRowKeyLock:
-    def test_a_held_row_refuses_another_op(self, client):
-        assert client.lock_by_row_key_indefinitely(ROW, OP) is True
-        assert client.lock_by_row_key_indefinitely(ROW, OTHER_OP) is False
-
-    def test_rows_lock_independently(self, client):
-        client.lock_by_row_key_indefinitely(ROW, OP)
-        assert client.lock_by_row_key_indefinitely(OTHER_ROW, OTHER_OP) is True
-
-    def test_unlock_frees_it_for_another_op(self, client):
-        client.lock_by_row_key_indefinitely(ROW, OP)
-        client.unlock_indefinitely_locked_by_row_key(ROW, OP)
-        assert client.lock_by_row_key_indefinitely(ROW, OTHER_OP) is True
-
-    def test_unlock_by_another_op_keeps_it(self, client):
-        client.lock_by_row_key_indefinitely(ROW, OP)
-        client.unlock_indefinitely_locked_by_row_key(ROW, OTHER_OP)
-        assert client.lock_by_row_key_indefinitely(ROW, OTHER_OP) is False
 
 
 class TestLockRoots:
@@ -357,26 +327,27 @@ class TestConsolidatedLockTimestamp:
 
 
 class TestLockExpiry:
-    @pytest.mark.parametrize(
-        "lock, renew, key",
-        [
-            ("lock_root", "renew_lock", ROOT),
-            ("lock_by_row_key", "renew_lock_by_row_key", ROW),
-        ],
-    )
+    @by_each_that_runs_out
     def test_a_retaken_lock_refuses_its_old_holder_s_renew(
-        self, client_short_expiry, lock, renew, key
+        self, client, lock, renew, key
     ):
-        getattr(client_short_expiry, lock)(key, OP)
-        time.sleep(1.5)
-        getattr(client_short_expiry, lock)(key, OTHER_OP)
-        assert getattr(client_short_expiry, renew)(key, OP) is False
+        lock_since(client, key, OP, AN_HOUR)
+        assert getattr(client, lock)(key, OTHER_OP) is True
+        assert getattr(client, renew)(key, OP) is False
 
-    def test_an_expired_lock_frees_the_root(self, client_short_expiry):
-        client_short_expiry.lock_root(ROOT, OP)
-        time.sleep(1.5)
-        assert client_short_expiry.lock_root(ROOT, OTHER_OP) is True
-
-    def test_an_unexpired_lock_holds(self, client_short_expiry):
-        client_short_expiry.lock_root(ROOT, OP)
-        assert client_short_expiry.lock_root(ROOT, OTHER_OP) is False
+    @pytest.mark.parametrize("minutes, held", [(9, True), (11, False)])
+    @pytest.mark.parametrize(
+        "lock, key",
+        [
+            ("lock_root", ROOT),
+            ("lock_by_row_key", ROW),
+            ("lock_by_row_key_with_indefinite", ROW),
+        ],
+        ids=["root", "row", "row, none for good"],
+    )
+    def test_a_lock_holds_for_the_time_its_client_is_given(
+        self, backend, lock, key, minutes, held
+    ):
+        client = backend.client(lock_expiry=timedelta(minutes=10))
+        lock_since(client, key, OP, timedelta(minutes=minutes))
+        assert getattr(client, lock)(key, OTHER_OP) is not held

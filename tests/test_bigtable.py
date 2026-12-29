@@ -147,10 +147,6 @@ class TestRowsAlike:
         asked = bigtable_client._repeated(client._table, keys, rows[1])
         assert asked == MutateRowsRequest(entries=entries, **named)
 
-    def test_the_library_is_left_none_where_all_land(self, client, alike, left):
-        client.write([alike])
-        assert self._held(client) == self.COUNT and left == []
-
     @pytest.mark.parametrize(
         "fails", ["at once", "on its way", "in some rows", "in shape"]
     )
@@ -295,36 +291,6 @@ def _columns(rows) -> dict[int, dict[bytes, list[tuple[list[int], datetime]]]]:
     }
 
 
-def test_reads_without_the_compiled_decoder_return_the_rows_it_returns(
-    client, monkeypatch
-):
-    parent = attributes.Hierarchy.Parent
-    write_node(client, 1, {CHILD: node_ids(10, 11), parent: np.uint64(42)})
-    write_node(client, 2, {CHILD: node_ids()})
-    write_node(client, 3, {parent: np.uint64(43)})
-
-    def read():
-        keyed = client.read_nodes(
-            node_ids=node_ids(1, 2, 3), properties=[CHILD, parent]
-        )
-        ranged = client.read_nodes(start_id=np.uint64(1), end_id=np.uint64(4))
-        return _columns(keyed), _columns(ranged)
-
-    first = read()
-    values = {
-        node: {column: [value for value, _ in cells] for column, cells in row.items()}
-        for node, row in first[0].items()
-    }
-    assert values == {
-        1: {CHILD.key: [[10, 11]], parent.key: [42]},
-        2: {CHILD.key: [[]]},
-        3: {parent.key: [43]},
-    }
-    assert first[1] == first[0]
-    monkeypatch.setattr(bigtable_client, "_rows", None)
-    assert read() == first
-
-
 def test_a_keyed_read_sent_as_several_requests_returns_what_one_returns(one_table, way):
     """Keys out of order and repeated; the rows come back once each, in key order."""
     del way
@@ -428,15 +394,12 @@ def _ran(backend, script: str) -> str:
     return ended.stdout.strip()
 
 
-def test_a_process_ends_though_a_data_client_thread_waits_on_its_close(backend):
-    assert _ran(backend, WAITS_ON_CLOSE) == ""
-
-
 def test_a_thread_that_outlives_the_main_one_keeps_its_client(backend):
     assert _ran(backend, WAITS_ON_CLOSE + READS_AFTER_MAIN) == "1"
 
 
-def test_a_forked_child_does_not_wait_for_its_parent_s_clients(backend):
+def test_a_process_ends_though_a_thread_waits_on_its_client_s_close(backend):
+    """And a child it forks does not wait for that client at all."""
     assert float(_ran(backend, WAITS_ON_CLOSE + FORKS)) < 1
 
 

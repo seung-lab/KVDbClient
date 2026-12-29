@@ -2,6 +2,7 @@
 """The compiled row decoder reads every stream as the Bigtable library does, and its rows
 answer a cut as the library path's do."""
 
+import importlib
 import itertools
 import logging
 import os
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import zstandard as zstd
+from google.cloud.bigtable import data
 from google.cloud.bigtable.data._sync_autogen._read_rows import _ReadRowsOperation
 from google.cloud.bigtable.data.exceptions import InvalidChunk
 
@@ -750,30 +752,30 @@ def test_a_first_read_failing_in_a_column_s_reader_raises_and_keeps_the_decoder(
         told.__func__.cache_clear()
 
 
-def test_a_client_without_the_compiled_decoder_imports_and_reads_through_the_library():
-    said = run_apart(
-        "import sys; sys.modules['kvdbclient.bigtable.rowdecode._rowdecode'] = None;"
-        "from kvdbclient.bigtable import client; assert client._rows is None"
-    )
-    assert "reads go by the library's path" not in said
-
-
 @native
 @pytest.mark.parametrize(
-    "lacked, said",
+    "library, lacked, said",
     [
-        ("data._helpers._attempt_timeout_generator", "_attempt_timeout_generator"),
-        (
-            "data._sync_autogen._read_rows._ReadRowsOperation._revise_request_rowset",
-            "no longer trims a request",
-        ),
-        ("zstandard.BufferWithSegmentsCollection", "decompresses no batch of frames"),
+        (data._helpers, "_attempt_timeout_generator", "_attempt_timeout_generator"),
+        (_ReadRowsOperation, "_revise_request_rowset", "no longer trims a request"),
+        (zstd, "BufferWithSegmentsCollection", "decompresses no batch of frames"),
     ],
     ids=["a helper", "a request's trimming", "a batch of frames"],
 )
-def test_a_library_without_what_the_reads_take_is_said_at_import(lacked, said):
-    assert said in run_apart(
-        f"import zstandard; from google.cloud.bigtable import data; del {lacked};"
+def test_the_reads_do_not_import_without_what_they_take_of_a_library(
+    monkeypatch, library, lacked, said
+):
+    monkeypatch.delattr(library, lacked)
+    monkeypatch.delitem(sys.modules, rows.__name__)
+    with pytest.raises(ImportError, match=said):
+        importlib.import_module(rows.__name__)
+
+
+@native
+def test_a_client_whose_reads_do_not_import_says_so_and_goes_by_the_library():
+    assert "reads go by the library's path: ImportError(" in run_apart(
+        "from google.cloud.bigtable.data import _helpers;"
+        "del _helpers._attempt_timeout_generator;"
         "from kvdbclient.bigtable import client; assert client._rows is None"
     )
 

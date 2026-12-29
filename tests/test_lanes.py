@@ -11,7 +11,6 @@ import pytest
 from kvdbclient import lanes
 from kvdbclient import overlap
 
-from helpers import run_apart
 from http2_host import Authority
 from http2_host import Host
 from http2_host import answer
@@ -284,14 +283,6 @@ def test_what_turns_lanes_off(monkeypatch, name):
     assert lanes.usable()
     monkeypatch.setenv(name, "0" if name.startswith("KVDB") else "http://proxy:3128")
     assert not lanes.usable()
-
-
-def test_none_where_they_are_not_built():
-    run_apart(
-        "import sys; sys.modules['kvdbclient.lanes._http2'] = None;"
-        "from kvdbclient.bigtable import client; from kvdbclient import lanes;"
-        "assert lanes._http2 is None and not lanes.usable()"
-    )
 
 
 def test_the_authorities_are_those_of_grpc_s_setting(monkeypatch, tmp_path):

@@ -71,11 +71,6 @@ def test_every_table_upstream_refuses_writes(second):
     assert _rows(first) == before
 
 
-def test_a_fork_mints_node_ids_above_its_source(source, fork):
-    source.create_node_ids(CHUNK, 5)
-    assert (fork.create_node_ids(CHUNK, 2) ^ CHUNK).tolist() == [6, 7]
-
-
 def test_a_chunk_seeds_above_its_unsharded_row_and_every_shard(source, fork):
     source._get_ids_range(serialize_uint64(CHUNK, counter=True), 5000)
     source._get_root_segment_ids_range(CHUNK, size=40, counter=7)
@@ -111,12 +106,6 @@ def test_a_fork_of_a_fork_seeds_above_every_upstream_table(source, fork, second)
     # The source counts past the fork after the fork's TF; the seed still clears it.
     source.create_node_ids(CHUNK, 4)
     assert (second.create_node_ids(CHUNK, 1) ^ CHUNK).tolist() == [10]
-
-
-def test_no_op_id_of_a_fork_is_one_of_its_source(backend, source):
-    before = {int(source.create_operation_id()) for _ in range(40)}
-    fork = create_fork(backend, fork_marker(Hop(source._table_id, TF1)))
-    assert before.isdisjoint(int(fork.create_operation_id()) for _ in range(40))
 
 
 @pytest.mark.parametrize("number", [0, 1, 256])

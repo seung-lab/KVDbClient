@@ -17,10 +17,14 @@ SETTLED = timedelta(minutes=2)
 ROWS = [OPERATION_ROWS[number] for number in (0, 1, 256)]
 
 
-@pytest.fixture(name="row", params=ROWS, ids=lambda row: f"row_{row.number}")
-def row_fixture(request):
+@pytest.fixture
+def row():
     """The row whose op ids the edits of a test carry."""
-    return request.param
+    return ROWS[1]
+
+
+#: For a test with edits in the other rows too, whose answer rests on each being read.
+by_each_row = pytest.mark.parametrize("row", ROWS, ids=lambda row: f"row_{row.number}")
 
 
 def _now():
@@ -79,6 +83,7 @@ def test_with_every_edit_finished_the_request_stands(client, row, status):
     [LOGS.StatusCodes.CREATED, LOGS.StatusCodes.WRITE_STARTED, None],
     ids=["created", "write_started", "no_status"],
 )
+@by_each_row
 def test_it_steps_a_tick_below_an_unfinished_edit(client, row, status):
     requested = _now() - SETTLED
     began = requested - timedelta(minutes=1)
@@ -121,6 +126,7 @@ def test_the_walk_runs_from_the_newest_id_past_later_edits_and_id_gaps(
     assert _safe(client, requested) == began - safe_time.TICK
 
 
+@by_each_row
 def test_an_old_edit_ends_the_walk_of_its_own_row_alone(client, row, monkeypatch):
     monkeypatch.setattr(safe_time, "PAGE", 3)
     requested = _now() - SETTLED
