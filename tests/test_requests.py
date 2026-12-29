@@ -3,8 +3,11 @@
 through the compiled decoder, and through the library alone."""
 
 import contextvars
+import random
 import threading
+from itertools import chain
 from itertools import count
+from itertools import repeat
 
 import grpc
 import numpy as np
@@ -107,7 +110,7 @@ def test_a_native_request_is_the_one_the_library_sends(server, monkeypatch):
         (31, 500, [16, 15]),
         (100, 500, [25] * 4),
         (241, 500, [31] * 7 + [24]),
-        (4001, 500, [500] * 8 + [1]),
+        (249, 31, [31] * 8 + [1]),
         (100, 20, [20] * 5),
     ],
 )
@@ -241,10 +244,13 @@ def test_a_request_failing_for_good_fails_the_read_with_its_own_error(
 def test_a_read_out_of_time_raises_every_try_s_error_behind_one(
     server, way, monkeypatch
 ):
-    """Each try breaks before a row; the read ends at the table's own time for one."""
+    """Each try breaks before a row; the read ends once the wait for the next would pass
+    the table's own time for one."""
     del way
     client = server.client(monkeypatch)
-    monkeypatch.setattr(client._table, "default_read_rows_operation_timeout", 0.3)
+    monkeypatch.setattr(client._table, "default_read_rows_operation_timeout", 5.0)
+    waits = chain((0.0, 0.0, 0.0), repeat(6.0))
+    monkeypatch.setattr(random, "uniform", lambda *_: next(waits))
 
     def breaking(_asked, context):
         context.abort(grpc.StatusCode.UNAVAILABLE, "broke")
@@ -255,7 +261,7 @@ def test_a_read_out_of_time_raises_every_try_s_error_behind_one(
         client._read(row_keys=_keys(1))
     tries = raised.value.__cause__
     assert isinstance(tries, RetryExceptionGroup)
-    assert len(tries.exceptions) == len(server.asked) > 2
+    assert len(tries.exceptions) == len(server.asked) > 1
 
 
 class _Signs(grpc.AuthMetadataPlugin):

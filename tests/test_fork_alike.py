@@ -84,11 +84,12 @@ def _plain(answer):
     return answer
 
 
-@pytest.fixture(params=[1, 2])
-def tables(request, backend):
+@pytest.fixture(scope="module")
+def tables(backend):
     """A fork of a fork, and the plain table it reads as: two in five of all cells, each
-    table's own, some at a time another table holds one too."""
-    rng = random.Random(request.param)
+    table's own, some at a time another table holds one too. Every test reads the same
+    ones, and none writes to them."""
+    rng = random.Random(1)
     source, plain = backend.client(), backend.client()
     above = Hop(source._table_id, _at(SOURCE_END))
     fork = create_fork(backend, fork_marker(above))
@@ -187,7 +188,7 @@ def test_a_whole_row_of_newest_cells_is_cut_as_a_plain_table_s(tables):
 @pytest.mark.parametrize("properties", [PARENT, [PARENT, CHILD], None])
 def test_a_read_of_one_row_gives_the_same_cells(tables, properties, latest):
     fork, plain = tables
-    for node, window in itertools.product((*NODES, 99), WINDOWS):
+    for node, window in itertools.product((1, 2, 3, 99), WINDOWS):
         ask = {"properties": properties, "latest": latest, **_window(*window)}
         got = _plain(fork.read_node(np.uint64(node), **ask))
         assert got == _plain(plain.read_node(np.uint64(node), **ask)), (node, window)

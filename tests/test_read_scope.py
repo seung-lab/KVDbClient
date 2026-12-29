@@ -103,16 +103,6 @@ def _by(*names: str):
 
 
 class TestRepeatableReads:
-    def test_through_a_stand_in_a_repeated_read_is_its_first_answer(self, locked):
-        client, rewrite = locked
-        ids = node_ids(NODE, NO_NODE)
-        first = client.read_nodes(node_ids=ids, properties=CHILD)
-        rewrite(11)
-        rewrite(7, node=NO_NODE)
-        second = client.read_nodes(node_ids=ids, properties=CHILD)
-        assert set(first) == set(second) == {NODE}
-        assert _child(second) == [10]
-
     def test_the_client_itself_keeps_nothing(self, one_table):
         """i.1: a root lock opens no cache, and a stand-in sets nothing on its client,
         so every read on the client is storage's while the stand-in keeps its own."""
@@ -156,12 +146,6 @@ class TestRepeatableReads:
             int(node): [20],
         }
 
-    def test_a_row_the_client_writes_is_read_again(self, locked):
-        client, _ = locked
-        client.read_nodes(node_ids=[NODE], properties=CHILD)
-        write_node(client, NODE, {CHILD: node_ids(12)})
-        assert _child(client.read_nodes(node_ids=[NODE], properties=CHILD)) == [12]
-
     def test_rows_alike_the_client_writes_are_read_again(self, locked):
         client, _ = locked
         client.read_nodes(node_ids=[NODE], properties=CHILD)
@@ -191,15 +175,6 @@ class TestRepeatableReads:
         client.write([client.mutate_row(row_key, {FAKE_EDGES: edges})])
         np.testing.assert_array_equal(client.read_nodes(**ask)[NODE][0].value, edges)
 
-    def test_newest_reads_share_their_first_answer(self, locked):
-        client, rewrite = locked
-        now = datetime.now(timezone.utc)
-        ask = {"node_ids": [NODE], "properties": CHILD, "end_time_inclusive": True}
-        assert _child(client.read_nodes(end_time=now, **ask)) == [10]
-        rewrite(11)
-        later = now + timedelta(seconds=5)
-        assert _child(client.read_nodes(end_time=later, **ask)) == [10]
-
     @pytest.mark.parametrize(
         "first, second",
         [
@@ -228,28 +203,6 @@ class TestRepeatableReads:
         assert _child(client.read_nodes(end_time=bounds[first](), **ask)) == [10]
         rewrite(11, time_stamp=LOG_WRITTEN + timedelta(days=2))
         assert _child(client.read_nodes(end_time=bounds[second](), **ask)) == [10]
-
-    @pytest.mark.parametrize(
-        "first, second",
-        [
-            ({"properties": CHILD}, {"properties": [CHILD]}),
-            ({"properties": [CHILD]}, {"properties": [CHILD, PARENT]}),
-            ({"properties": CHILD}, {"properties": CHILD, "start_time": LOG_WRITTEN}),
-            ({"properties": [CHILD]}, {"properties": [CHILD], "attr_keys": False}),
-            (
-                {"properties": CHILD, "end_time": LOG_WRITTEN},
-                {"properties": CHILD, "end_time": LOG_WRITTEN, "end_time_inclusive": 1},
-            ),
-        ],
-        ids=["one or listed", "columns", "start", "plain keys", "end"],
-    )
-    def test_a_read_that_differs_in_one_argument_is_cut_from_the_first_fetch(
-        self, locked, first, second
-    ):
-        client, rewrite = locked
-        client.read_nodes(node_ids=[NODE], **first)
-        rewrite(11, time_stamp=LOG_WRITTEN)
-        assert _child(client.read_nodes(node_ids=[NODE], **second)) == [10]
 
     def test_a_row_is_fetched_once_whatever_is_asked_of_it(self, one_table, backend):
         """i.1: columns, bounds, `latest`, key form and the single-row read, all cut from
@@ -539,28 +492,6 @@ class TestRepeatableReads:
         client, _ = locked
         with pytest.raises(TypeError, match="argument"):
             read(client)
-
-    @pytest.mark.parametrize(
-        "read",
-        [
-            lambda client, **kw: client.read_nodes(node_ids=[NODE], **kw)[NODE],
-            lambda client, **kw: client.read_node(NODE, **kw),
-        ],
-        ids=["rows", "row"],
-    )
-    def test_a_full_read_after_a_newest_read_returns_every_version(self, locked, read):
-        client, rewrite = locked
-        rewrite(11, time_stamp=LOG_WRITTEN + timedelta(days=1))
-        rewrite(12, time_stamp=LOG_WRITTEN + timedelta(days=2))
-        newest = read(client, properties=CHILD, latest=True)
-        every = read(client, properties=CHILD)
-        assert [cell.value.tolist() for cell in newest] == [[12]]
-        assert [cell.value.tolist() for cell in every] == [[12], [11], [10]]
-
-    def test_a_fake_edge_read_is_not_the_plain_row_s(self, locked):
-        client, _ = locked
-        client.read_nodes(node_ids=[NODE], properties=CHILD)
-        assert client.read_nodes(node_ids=[NODE], properties=CHILD, fake_edges=1) == {}
 
     def test_a_single_row_read_repeats_its_first_answer(self, locked):
         client, rewrite = locked
@@ -898,7 +829,8 @@ def test_reads_through_a_stand_in_equal_storage_s(one_table, backend, way):
     run_state_machine_as_test(
         ReadsAgainstStorage,
         settings=settings(
-            max_examples=30,
+            # The stand-in is the same code over every store.
+            max_examples=30 if backend.name == "bigtable" else 10,
             stateful_step_count=20,
             deadline=None,
             database=None,

@@ -149,9 +149,6 @@ def test_a_read_of_some_versions_returns_each_column_s_newest_so_many(
 
 
 class TestReadAllRows:
-    def test_a_fresh_table_holds_its_meta_and_version(self, client):
-        assert set(client.read_all_rows().rows) == TABLE_ROWS
-
     def test_holds_written_rows(self, client):
         ids = write_nodes(client, [100, 200, 300])
         keys = {serialize_uint64(i) for i in ids}

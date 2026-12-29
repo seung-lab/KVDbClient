@@ -1,6 +1,5 @@
 # pylint: disable=missing-docstring, protected-access, redefined-outer-name
 import os
-from datetime import timedelta
 from typing import NamedTuple
 
 import pytest
@@ -74,11 +73,6 @@ def client(backend):
 @pytest.fixture
 def client_no_table(backend):
     return backend.client(create_table=False)
-
-
-@pytest.fixture
-def client_short_expiry(backend):
-    return backend.client(lock_expiry=timedelta(seconds=1))
 
 
 @pytest.fixture

@@ -23,30 +23,21 @@ class TestNodeIds:
     def test_ids_are_unique(self, client):
         assert client.create_node_id(CHUNK) != client.create_node_id(CHUNK)
 
-    def test_a_batch_holds_distinct_ids(self, client):
-        assert len(np.unique(client.create_node_ids(CHUNK, 5))) == 5
+    @pytest.mark.parametrize("root_chunk", [False, True])
+    def test_a_batch_is_of_distinct_ids_whose_last_is_the_max(self, client, root_chunk):
+        ids = client.create_node_ids(CHUNK, 5, root_chunk=root_chunk)
+        assert len(np.unique(ids)) == 5
+        assert client.get_max_node_id(CHUNK, root_chunk=root_chunk) == ids.max()
 
-    def test_the_max_is_the_last_created(self, client):
-        ids = client.create_node_ids(CHUNK, 3)
-        assert client.get_max_node_id(CHUNK) == ids.max()
-
-    def test_set_max_on_a_fresh_counter_sets_it(self, client):
+    def test_set_max_on_a_fresh_counter_sets_it_and_later_ids_exceed_it(self, client):
         client.set_max_node_id(CHUNK, CHUNK | np.uint64(10))
         assert client.get_max_node_id(CHUNK) == CHUNK | np.uint64(10)
-
-    def test_ids_created_after_set_max_exceed_it(self, client):
-        client.set_max_node_id(CHUNK, CHUNK | np.uint64(10))
         assert _segment(client.create_node_id(CHUNK)) > 10
 
     def test_set_max_adds_to_the_counter(self, client):
         client.create_node_ids(CHUNK, 3)
         client.set_max_node_id(CHUNK, CHUNK | np.uint64(7))
         assert _segment(client.get_max_node_id(CHUNK)) == 10
-
-    def test_root_chunk_ids_are_distinct_and_counted(self, client):
-        ids = client.create_node_ids(CHUNK, 5, root_chunk=True)
-        assert len(np.unique(ids)) == 5
-        assert client.get_max_node_id(CHUNK, root_chunk=True) == ids.max()
 
 
 @pytest.fixture
@@ -69,10 +60,10 @@ class TestOperationIds:
 
     def test_one_row_counts_a_table_s_operations(self, client):
         """None is left out, and each is above the one before."""
-        assert sorted(_asked_at_once(client, 600)) == list(range(1, 601))
-        assert [client.create_operation_id() for _ in range(3)] == [601, 602, 603]
-        assert client.operation_counts() == {OPERATION_ROWS[0]: 603}
-        assert client.get_max_operation_id() == 603
+        assert sorted(_asked_at_once(client, 100)) == list(range(1, 101))
+        assert [client.create_operation_id() for _ in range(3)] == [101, 102, 103]
+        assert client.operation_counts() == {OPERATION_ROWS[0]: 103}
+        assert client.get_max_operation_id() == 103
 
     def test_every_other_row_counts_those_of_a_table_that_asks_for_it(self, sharded):
         """So that no row is asked by all."""

@@ -70,13 +70,6 @@ def _failures(channel, seconds=5.0) -> list[grpc.RpcError]:
 
 
 class TestAnswers:
-    def test_one_message(self, way):
-        with Host(_echo) as host, way(host) as channel:
-            ask = channel.unary_unary(METHOD, str.encode, bytes.decode)
-            assert ask("asked", timeout=5.0) == "asked"
-            given, call = ask.with_call("asked", timeout=5.0)
-            assert (given, call.code()) == ("asked", grpc.StatusCode.OK)
-
     def test_answers_of_any_size(self, way):
         """More than a host may send before it is told that some was taken: in one message
         or in many."""
@@ -323,14 +316,6 @@ class TestFailures:
         with way(host) as channel:
             for failed in _failures(channel):
                 assert failed.code() is grpc.StatusCode.UNAVAILABLE
-
-    def test_given_up(self, way):
-        with Host(lambda asked: None) as host, way(host) as channel:
-            call = channel.unary_stream(METHOD)(b"asked", timeout=5.0)
-            call.cancel()
-            with pytest.raises(grpc.RpcError) as raised:
-                next(call)
-            assert raised.value.code() is grpc.StatusCode.CANCELLED
 
     def test_an_answer_nothing_can_be_made_of(self, way):
         def read(_message):

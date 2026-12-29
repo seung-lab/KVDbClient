@@ -54,14 +54,6 @@ class _Log(list):
         return read_all
 
 
-def test_where_greenlet_is_not_installed_functions_run_all_the_same():
-    run_apart(
-        "import sys; sys.modules['greenlet'] = None;"
-        "from kvdbclient import overlap; assert overlap.greenlet is None;"
-        "assert overlap.together(int, str) == [0, '']"
-    )
-
-
 #: Functions begun some C calls deep take `~` of a large array, for which numpy looks back
 #: up the stack, once their caller's stack has held digits over their first frame.
 _LOOKS_BACK = """

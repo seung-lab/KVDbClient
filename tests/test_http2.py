@@ -768,7 +768,7 @@ class TestGarbled:
         with Host(script) as host:
             for _ in range(25):
                 whole = chance.random() < 0.5
-                call = _ask(lane, host, seconds=0.05, whole=whole)
+                call = _ask(lane, host, seconds=0.02, whole=whole)
                 while call.end == _http2.FLYING:
                     lane.wait(call, chance.choice([0, 1000, ALL]))
                     try:

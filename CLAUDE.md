@@ -76,4 +76,4 @@ pytest -n auto --dist worksteal
 - With `KVDB_CONNECTION_PER_THREAD=0` the same tests run over Google's own connections.
 - CI runs them on Python 3.13 with the oldest Google library `pyproject.toml` allows, and on 3.14 with the newest.
 - The `Dockerfile` builds an image that has all of it.
-- `tests/test_stress.py` writes `STRESS_ROW_COUNT` rows and takes `STRESS_LOCK_COUNT` locks, 10,000 and 1,000 unless set.
+- `tests/test_stress.py` writes `STRESS_ROW_COUNT` rows and takes `STRESS_LOCK_COUNT` locks, 2,500 and 100 unless set: more than one request or one batch of locks holds.

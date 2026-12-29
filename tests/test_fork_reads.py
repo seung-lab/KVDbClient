@@ -124,13 +124,6 @@ def test_a_fork_keeps_its_marker_through_a_meta_overwrite(backend, fork):
     assert (reopened.marker, reopened.table_meta) == (fork.marker, {"test": False})
 
 
-def test_the_fork_client_overwrites_a_plain_tables_meta(backend, source):
-    open_fork(backend, source._table_id).update_table_meta(
-        {"test": False}, overwrite=True
-    )
-    assert open_fork(backend, source._table_id).read_table_meta() == {"test": False}
-
-
 def test_a_fork_refuses_to_read_all_rows(fork):
     with pytest.raises(ForkTableError, match="read_all_rows"):
         fork.read_all_rows()

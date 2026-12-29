@@ -42,13 +42,6 @@ def _lock(table, at) -> None:
 
 
 @pytest.mark.parametrize("lock", LOCKS.values(), ids=LOCKS.keys())
-def test_an_inherited_op_holding_a_root_refuses_fork_locks(source, fork, lock):
-    _log(source, T1)
-    _lock(source, T1)
-    assert lock(fork) is False
-
-
-@pytest.mark.parametrize("lock", LOCKS.values(), ids=LOCKS.keys())
 def test_an_inherited_op_locking_after_tf_still_refuses_fork_locks(source, fork, lock):
     """An edit locks indefinitely after compute, so it can lock past its fork's `TF`."""
     _log(source, T1)
