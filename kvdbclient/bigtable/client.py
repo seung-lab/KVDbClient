@@ -2,8 +2,10 @@
 # pylint: disable=logging-fstring-interpolation, too-many-arguments
 
 import atexit
+import functools
 import importlib
 import threading
+import time
 import typing
 import logging
 import weakref
@@ -27,7 +29,10 @@ from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
 from google.cloud.bigtable.data.row_filters import RowFilter
 from google.cloud.bigtable.data.row_filters import RowFilterChain
+from google.cloud.bigtable_v2.types import MutateRowsRequest
+from google.cloud.bigtable_v2.types import Mutation
 from google.api_core.exceptions import DeadlineExceeded
+from google.api_core.exceptions import GoogleAPICallError
 from google.api_core.exceptions import ServiceUnavailable
 from tenacity import retry
 from tenacity import retry_if_exception_type
@@ -45,7 +50,9 @@ from ..base import ColumnFamilyConfig
 from ..base import LegacyRow
 from ..base import LegacyRows
 from ..base import OperationLogger
+from ..base import RowsAlike
 from ..base import SharedCell
+from ..base import all_of
 from ..base import column_view
 from ..base import deserialize_cells
 from ..base import key_batches
@@ -58,6 +65,7 @@ from ..rows import Cell
 from ..rows import WholeRow
 from ..serializers import deserialize_uint64
 from ..serializers import serialize_uint64
+from ..serializers import serialize_uint64_batch
 
 _LOG = logging.getLogger(__name__)
 try:
@@ -70,6 +78,14 @@ except ImportError as _lacking:  # no compiled decoder, or a library without its
 _ROWS_OFF = threading.Lock()
 
 CHECK_AND_MUTATE_TIMEOUT_S = 30.0
+#: What one request of a bulk write holds before the next is begun, mutations and bytes of
+#: values, and how many are out at once: 8, and 100 MB, are what the library's own batcher
+#: has under way, which would start three pools of threads for each `write`.
+BULK_MUTATIONS, BULK_BYTES, BULK_WORKERS = 1000, 12 * 2**20, 8
+#: The fewest `RowsAlike` that go out as requests of their own, others beside them.
+LEAST_ALIKE = 100
+#: The longest one try of a bulk write may take.
+ATTEMPT_S = 20.0
 #: A `SetCell` timestamp that has the server stamp the cell from its own clock.
 SERVER_TIME_MICROS = -1
 #: Where a data client sends its calls: where the library would send them. Told so, the
@@ -187,6 +203,67 @@ def _read_natively(table, *asked) -> typing.Optional[dict]:
                     exc_info=error,
                 )
         return None
+
+
+_MUTATION, _ENTRY = Mutation.pb(), MutateRowsRequest.Entry.pb()
+_REQUEST = MutateRowsRequest.pb()
+
+
+class _Entry(RowMutationEntry):
+    """The mutations of one row, whose message for a bulk write is built in one step: the
+    library's own way wraps each of its parts, at ten times the cost. It is taken where
+    this one fails, as it knows its own shape and says best what is wrong."""
+
+    def _to_pb(self) -> MutateRowsRequest.Entry:
+        try:
+            mutations = [_MUTATION(**one._to_dict()) for one in self.mutations]
+            entry = _ENTRY(row_key=self.row_key, mutations=mutations)
+        except (AttributeError, TypeError, ValueError):
+            return super()._to_pb()
+        return MutateRowsRequest.Entry.wrap(entry)
+
+
+def _repeated(table, keys: list[bytes], entry: RowMutationEntry) -> MutateRowsRequest:
+    """The bulk write of `entry`'s mutations to each of `keys`, every one as long as its
+    own: the message of one row, its bytes once more around each key."""
+    named = _REQUEST(table_name=table.table_name, app_profile_id=table.app_profile_id)
+    one = _REQUEST(entries=[MutateRowsRequest.Entry.pb(entry._to_pb())])
+    before, after = one.SerializeToString().split(entry.row_key, 1)
+    rows = before + (after + before).join(keys) + after
+    return MutateRowsRequest.deserialize(named.SerializeToString() + rows)
+
+
+def _within(timeout: float) -> dict[str, float]:
+    """How long the library may take over a bulk write, and over each try of it."""
+    return {"operation_timeout": timeout, "attempt_timeout": min(timeout, ATTEMPT_S)}
+
+
+def _bytes(entry: RowMutationEntry) -> int:
+    """Those of the values `entry` writes."""
+    return sum(len(getattr(one, "new_value", b"")) for one in entry.mutations)
+
+
+def _bulks(entries: list[RowMutationEntry]) -> list[list[RowMutationEntry]]:
+    """`entries` in their order, cut where one bulk write is full."""
+    bulks, count, size = [], 0, 0
+    for entry in entries:
+        if not bulks or count >= BULK_MUTATIONS or size >= BULK_BYTES:
+            bulks.append([])
+            count = size = 0
+        bulks[-1].append(entry)
+        count += len(entry.mutations)
+        size += _bytes(entry)
+    return bulks
+
+
+def _bulks_alike(
+    keys: list[bytes], entry: RowMutationEntry
+) -> list[tuple[list[bytes], RowMutationEntry]]:
+    """`keys` cut as `_bulks` cuts so many rows of `entry`'s mutations, each run with it."""
+    most = min(
+        BULK_MUTATIONS // len(entry.mutations), BULK_BYTES // (_bytes(entry) or 1)
+    )
+    return [(some, entry) for some in key_batches(keys, max(most, 1))]
 
 
 def _row_range(start_key: bytes, end_key: bytes, end_inclusive: bool) -> RowRange:
@@ -318,31 +395,77 @@ class Client(ClientWithIDGen, OperationLogger):
         mutations = [
             _set_cell(column, value, ts_micros) for column, value in val_dict.items()
         ]
-        return RowMutationEntry(row_key, mutations)
+        return _Entry(row_key, mutations)
 
     def _write_rows(self, rows, slow_retry=True, block_size=10000):
-        rows_list = list(rows)
-        if not rows_list:
+        others, alike = [], []
+        for row in rows:
+            if isinstance(row, RowsAlike) and len(row.node_ids) >= LEAST_ALIKE:
+                keys = serialize_uint64_batch(row.node_ids)
+                entry = self.mutate_row(keys[0], row.cells, row.time_stamp)
+                alike += _bulks_alike(keys, entry)
+            else:
+                others.append(row)
+        others = self._each_row(others)
+        if not others and not alike:
             return
 
         timeout = self._lock_expiry.total_seconds() if slow_retry else 30.0
         try:
-            if len(rows_list) == 1:
-                entry = rows_list[0]
+            if len(others) == 1 and not alike:
+                [entry] = others
                 self._table.mutate_row(
                     entry.row_key,
                     list(entry.mutations),
                     operation_timeout=timeout,
                 )
             else:
-                with self._table.mutations_batcher(
-                    batch_operation_timeout=timeout,
-                    batch_attempt_timeout=min(timeout, 20.0),
-                ) as batcher:
-                    for entry in rows_list:
-                        batcher.append(entry)
+                # On a table above a fork this look is refused, before anything is sent.
+                write = self._table.bulk_mutate_rows
+                within = functools.partial(write, **_within(timeout))
+                calls = [(within, bulk) for bulk in _bulks(others)]
+                calls += [(self._write_alike, write, timeout, *bulk) for bulk in alike]
+                all_of(
+                    lambda does, *asked: does(*asked),
+                    calls,
+                    BULK_WORKERS,
+                    self.takes_turns,
+                )
         except MutationsExceptionGroup as exc:
             raise exceptions.KVDBClientError(f"Bulk write failed: {exc}") from exc
+
+    def _write_alike(
+        self,
+        write: typing.Callable[..., None],
+        timeout: float,
+        keys: list[bytes],
+        entry: RowMutationEntry,
+    ) -> None:
+        """
+        One bulk write of `entry`'s mutations to each of `keys`, tried once as the one
+        message `_repeated` makes. Every row it does not see landed, whatever kept it, is
+        left to `write`, the library's, which knows what is tried again and how a row that
+        fails is told of: with its time in each cell, one that landed unseen is the same
+        once more.
+        """
+        began, landed = time.monotonic(), set()
+        try:
+            # Half the time at most, so that the library has as much left.
+            answers = self._table.client._gapic_client.mutate_rows(
+                request=_repeated(self._table, keys, entry),
+                timeout=min(timeout / 2, ATTEMPT_S),
+                retry=None,
+            )
+            for answer in answers:
+                landed.update(
+                    one.index for one in answer.entries if not one.status.code
+                )
+        except (GoogleAPICallError, AttributeError, TypeError, ValueError):
+            pass
+        left = [key for at, key in enumerate(keys) if at not in landed]
+        if left:
+            entries = [_Entry(key, entry.mutations) for key in left]
+            write(entries, **_within(timeout - (time.monotonic() - began)))
 
     def _check_and_mutate(
         self, row_key: bytes, predicate: RowFilter, **case_mutations

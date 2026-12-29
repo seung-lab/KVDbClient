@@ -16,12 +16,17 @@ from google.cloud.bigtable.column_family import GCRuleIntersection
 from google.cloud.bigtable.column_family import MaxAgeGCRule
 from google.cloud.bigtable.column_family import MaxVersionsGCRule
 from google.cloud.bigtable.data import BigtableDataClient
+from google.cloud.bigtable.data import RowMutationEntry
+from google.cloud.bigtable_v2.types import MutateRowsRequest
+from google.cloud.bigtable_v2.types import MutateRowsResponse
 from google.oauth2.credentials import Credentials
 
 from kvdbclient import attributes
 from kvdbclient.base import ColumnFamilyConfig
+from kvdbclient.base import RowsAlike
 from kvdbclient.base import SharedCell
 from kvdbclient.bigtable import client as bigtable_client
+from kvdbclient.exceptions import KVDBClientError
 from kvdbclient.serializers import serialize_uint64
 
 from helpers import CHILD
@@ -33,6 +38,179 @@ from helpers import write_node
 from helpers import write_nodes
 
 pytestmark = pytest.mark.parametrize("backend", ["bigtable"], indirect=True)
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_the_message_of_a_bulk_write_is_the_library_s(client, monkeypatch, fits):
+    """Built in one step, or by the library where that fails, as it would beside one that
+    keeps its mutations another way."""
+    when = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    cells = {CHILD: node_ids(10, 11), attributes.Hierarchy.Parent: np.uint64(7)}
+    entry = client.mutate_row(b"key", cells, time_stamp=when)
+    expected = RowMutationEntry(b"key", entry.mutations)._to_pb()
+    if not fits:
+        monkeypatch.setattr(bigtable_client, "_MUTATION", None)
+    assert entry._to_pb() == expected
+    client.write([entry, client.mutate_row(b"other", cells, time_stamp=when)])
+    assert client._read_byte_rows(row_keys=[b"key"])[b"key"][CHILD][0].timestamp == when
+
+
+class TestWritesOfSeveralRequests:
+    """One too large for a request: its parts are out at once, and each has its outcome."""
+
+    @pytest.fixture(autouse=True)
+    def small(self, monkeypatch):
+        monkeypatch.setattr(bigtable_client, "BULK_MUTATIONS", 10)
+
+    @pytest.fixture(params=["in turns", "by threads"])
+    def parts(self, client, monkeypatch, request) -> list[str]:
+        """What becomes of each request `client` sends, in order: `out`, then `done`."""
+        if request.param == "by threads":
+            monkeypatch.setattr(type(client), "takes_turns", False)
+        elif not client.takes_turns:
+            pytest.skip("no turns without lanes and greenlet")
+        met, send = [], client._table.bulk_mutate_rows
+
+        def noted(entries, **how):
+            met.append("out")
+            try:
+                return send(entries, **how)
+            finally:
+                met.append("done")
+
+        monkeypatch.setattr(client._table, "bulk_mutate_rows", noted)
+        return met
+
+    def test_as_many_are_out_at_once_as_may_be(self, client, parts):
+        ids = write_nodes(client, range(1, 96))
+        assert client.read_nodes(node_ids=ids, properties=CHILD).keys() == set(ids)
+        assert parts.count("out") == parts.count("done") == 10
+        if client.takes_turns:
+            assert parts[: bigtable_client.BULK_WORKERS] == ["out"] * 8
+
+    def test_one_that_fails_keeps_no_other_back_and_fails_the_write(
+        self, client, parts
+    ):
+        rows = [
+            client.mutate_row(serialize_uint64(np.uint64(at)), {CHILD: node_ids(at)})
+            for at in range(1, 96)
+        ]
+        rows[3].mutations[0].family = "no such family"
+        with pytest.raises(KVDBClientError, match="Bulk write failed"):
+            client.write(rows)
+        written = client.read_nodes(node_ids=np.arange(1, 96), properties=CHILD)
+        assert set(written) == set(range(1, 96)) - {4}
+        assert parts.count("done") == 10
+
+
+class TestRowsAlike:
+    """Many of them go out as one message, tried once; the library writes what is left."""
+
+    COUNT = 150
+    CELLS = {attributes.Hierarchy.Parent: np.uint64(7), CHILD: node_ids(10, 20)}
+    WHEN = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    @pytest.fixture
+    def alike(self) -> RowsAlike:
+        ids = np.arange(1, self.COUNT + 1, dtype=np.uint64)
+        return RowsAlike(ids, self.CELLS, self.WHEN)
+
+    @pytest.fixture
+    def left(self, client, monkeypatch) -> list[bytes]:
+        """The keys of the rows the library was given to write."""
+        left, write = [], client._table.bulk_mutate_rows
+
+        def noted(entries, *, operation_timeout, attempt_timeout):
+            assert 0 < attempt_timeout <= operation_timeout
+            left.extend(entry.row_key for entry in entries)
+            within = {"attempt_timeout": attempt_timeout}
+            return write(entries, operation_timeout=operation_timeout, **within)
+
+        monkeypatch.setattr(client._table, "bulk_mutate_rows", noted)
+        return left
+
+    def _held(self, client) -> int:
+        """How many of the rows are there, each whole."""
+        ids = np.arange(1, self.COUNT + 1, dtype=np.uint64)
+        rows = client.read_nodes(node_ids=ids, properties=list(self.CELLS))
+        for row in rows.values():
+            [[one], [other]] = (row[column] for column in self.CELLS)
+            assert (int(one.value), other.value.tolist()) == (7, [10, 20])
+            assert one.timestamp == other.timestamp == self.WHEN
+        return len(rows)
+
+    def test_their_message_is_the_one_of_so_many_rows(self, client):
+        keys = [b"%020d" % at for at in (7, 10**19, 2**64 - 1)]
+        rows = [client.mutate_row(key, self.CELLS, self.WHEN) for key in keys]
+        named = {"table_name": client._table.table_name, "app_profile_id": None}
+        entries = [row._to_pb() for row in rows]
+        asked = bigtable_client._repeated(client._table, keys, rows[1])
+        assert asked == MutateRowsRequest(entries=entries, **named)
+
+    def test_the_library_is_left_none_where_all_land(self, client, alike, left):
+        client.write([alike])
+        assert self._held(client) == self.COUNT and left == []
+
+    @pytest.mark.parametrize(
+        "fails", ["at once", "on its way", "in some rows", "in shape"]
+    )
+    def test_what_is_not_seen_landed_is_the_library_s_to_write(
+        self, client, monkeypatch, alike, left, fails
+    ):
+        """Whether it landed or not: after a call that is refused, one that ends before
+        all answers are in, rows that fail, and in a library that has no such call."""
+        calls = client._table.client._gapic_client
+        send, some = calls.mutate_rows, range(40, 60)
+
+        def answers(request):
+            for answer in send(request=request, timeout=5.0, retry=None):
+                told = MutateRowsResponse.to_dict(answer)["entries"]
+                if fails == "on its way":
+                    yield MutateRowsResponse(entries=told[:100])
+                    raise ServiceUnavailable("lost")
+                for at in some:
+                    told[at]["status"] = {"code": 14, "message": "later"}
+                yield MutateRowsResponse(entries=told)
+
+        def asked(request=None, timeout=None, retry=None):
+            if left:  # the library's own try
+                return send(request=request, timeout=timeout, retry=retry)
+            if fails == "at once":
+                raise ServiceUnavailable("down")
+            return answers(request)
+
+        if fails == "in shape":
+            monkeypatch.setattr(bigtable_client, "_repeated", None)
+        else:
+            monkeypatch.setattr(calls, "mutate_rows", asked)
+        client.write([alike])
+        keys = [b"%020d" % at for at in range(1, self.COUNT + 1)]
+        expected = {"on its way": keys[100:], "in some rows": [keys[at] for at in some]}
+        assert left == expected.get(fails, keys)
+        assert self._held(client) == self.COUNT
+
+    def test_one_that_can_not_be_written_fails_the_write(self, client, alike, left):
+        column = CHILD._replace(family_id="no such family")
+        with pytest.raises(KVDBClientError, match="Bulk write failed"):
+            client.write([alike._replace(cells={column: node_ids(1)})])
+        assert len(left) == self.COUNT
+
+    def test_they_are_cut_as_so_many_rows_are(self, client, monkeypatch, alike, left):
+        """By how many mutations a request holds, and by the bytes of their values."""
+        sent, make = [], bigtable_client._repeated
+
+        def noted(table, keys, entry):
+            sent.append(len(keys))
+            return make(table, keys, entry)
+
+        monkeypatch.setattr(bigtable_client, "_repeated", noted)
+        monkeypatch.setattr(bigtable_client, "BULK_MUTATIONS", 100)
+        client.write([alike])
+        size = bigtable_client._bytes(client.mutate_row(b"key", self.CELLS))
+        monkeypatch.setattr(bigtable_client, "BULK_BYTES", 30 * size)
+        client.write([alike])
+        assert sent == [50, 50, 50, *[30] * 5] and left == []
+        assert self._held(client) == self.COUNT
 
 
 def test_renewing_a_superseded_root_lock_fails(client):

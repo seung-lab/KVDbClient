@@ -18,6 +18,7 @@ from hypothesis.stateful import run_state_machine_as_test
 from kvdbclient import attributes
 from kvdbclient import get_client_class
 from kvdbclient import read_scope
+from kvdbclient.base import RowsAlike
 from kvdbclient.serializers import serialize_uint64
 
 from helpers import CHILD
@@ -159,6 +160,13 @@ class TestRepeatableReads:
         client, _ = locked
         client.read_nodes(node_ids=[NODE], properties=CHILD)
         write_node(client, NODE, {CHILD: node_ids(12)})
+        assert _child(client.read_nodes(node_ids=[NODE], properties=CHILD)) == [12]
+
+    def test_rows_alike_the_client_writes_are_read_again(self, locked):
+        client, _ = locked
+        client.read_nodes(node_ids=[NODE], properties=CHILD)
+        ids = np.array([NODE, NODE + np.uint64(1)], dtype=np.uint64)
+        client.write([RowsAlike(ids, {CHILD: node_ids(12)})])
         assert _child(client.read_nodes(node_ids=[NODE], properties=CHILD)) == [12]
 
     def test_a_write_from_another_thread_drops_the_holder_s_row(self, locked):

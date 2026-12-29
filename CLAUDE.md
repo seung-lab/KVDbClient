@@ -21,7 +21,7 @@ pip install -e .  # compiles the three files in C: run it again after changing o
 ### What lives here
 | module | holds |
 |---|---|
-| `kvdbclient/base.py` | the contract every backend carries out: `SimpleClient` for tables, rows and locks, `ClientWithIDGen` for IDs, `OperationLogger` for the log; `SharedCell`, and the reads of rows |
+| `kvdbclient/base.py` | the contract every backend carries out: `SimpleClient` for tables, rows and locks, `ClientWithIDGen` for IDs, `OperationLogger` for the log; `SharedCell`, `RowsAlike`, and the reads of rows |
 | `kvdbclient/attributes.py` | every column, its family and its serializer; `from_key` finds one by both |
 | `kvdbclient/serializers.py` | the bytes of each kind of value, and of row keys |
 | `kvdbclient/registry.py` | the backends by name; a client class registers itself as it is defined |

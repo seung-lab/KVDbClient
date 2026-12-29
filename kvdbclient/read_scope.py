@@ -21,6 +21,7 @@ import numpy as np
 
 from . import attributes
 from . import basetypes
+from .base import RowsAlike
 from .id_arrays import unique
 from .read_cache import ABSENT, ReadCache
 from .rows import NewestCells
@@ -47,7 +48,7 @@ def _served_columns() -> frozenset[attributes._Attribute]:
 
 
 class _Mutation(Protocol):
-    """A row mutation of either backend, as the scope reads it."""
+    """A row mutation of either backend, as the scope reads it, but for `RowsAlike`."""
 
     row_key: bytes
 
@@ -111,10 +112,13 @@ class _Scope:
     def settle(self) -> None:
         """Drops each row written since the last read; its next read fetches it whole."""
         while self._unread:
-            batch = self._unread.pop()
-            self.cache.drop(
-                node_ids_from_row_keys(mutation.row_key for mutation in batch)
-            )
+            keys = []
+            for one in self._unread.pop():
+                if isinstance(one, RowsAlike):
+                    self.cache.drop(one.node_ids.tolist())
+                else:
+                    keys.append(one.row_key)
+            self.cache.drop(node_ids_from_row_keys(keys))
 
 
 class CachedClient:
