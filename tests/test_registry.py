@@ -1,6 +1,11 @@
 """Backend registry, resolution and self-registration; no live backend needed."""
 
 import ast
+import os
+import signal
+import socket
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +23,10 @@ from kvdbclient import BigTableClient
 from kvdbclient.hbase import HBaseConfig
 from kvdbclient.hbase import get_client_info as get_hbase_client_info
 from kvdbclient.hbase.client import Client as HBaseClient
+from kvdbclient_testing.bigtable import harness
+from kvdbclient_testing.bigtable.harness import bigtable_emulator
+
+from helpers import ROOT
 
 
 @pytest.fixture
@@ -159,3 +168,68 @@ def test_a_duplicate_backend_name_fails_fast(clean_registry):
 
         class DupClient(BigTableClient):
             backend_name = "bigtable"
+
+
+#: A `gcloud` that runs its emulator as a process of its own, begun by `{by}`.
+_GCLOUD = """#!/bin/sh
+{by} {python} -m http.server --bind localhost "${{5##*:}}" &
+echo $! > {told}
+wait
+"""
+
+
+@pytest.fixture
+def gcloud(tmp_path, monkeypatch):
+    """Puts such a `gcloud` in the place of any, and tells its emulator's process ID."""
+
+    def put(by: str) -> Path:
+        told, script = tmp_path / "emulator", tmp_path / "gcloud"
+        script.write_text(_GCLOUD.format(by=by, python=sys.executable, told=told))
+        script.chmod(0o755)
+        return told
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.delenv("BIGTABLE_EMULATOR_HOST", raising=False)
+    return put
+
+
+def test_the_emulator_a_run_starts_ends_with_it(gcloud):
+    """`gcloud` runs it as a child, which outlives `gcloud` where that alone is ended."""
+    gcloud("exec")
+    with bigtable_emulator() as address:
+        host, _, port = address.rpartition(":")
+        socket.create_connection((host, int(port)), timeout=1).close()
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection((host, int(port)), timeout=1)
+
+
+#: Starts an emulator, tells its address, and is killed.
+_KILLED = """
+import os, signal
+from kvdbclient_testing.bigtable.harness import bigtable_emulator
+
+with bigtable_emulator() as address:
+    print(address, flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+
+def test_the_emulator_of_a_run_that_is_killed_ends_too(gcloud):
+    gcloud("exec")
+    ended = subprocess.run(
+        [sys.executable, "-c", _KILLED], cwd=ROOT, stdout=subprocess.PIPE, text=True
+    )
+    assert ended.returncode == -signal.SIGKILL
+    port = int(ended.stdout.rpartition(":")[2])
+    harness._wait_for_port("localhost", port, timeout=10.0, ended=True)
+
+
+def test_an_emulator_that_outlives_its_run_is_told(gcloud, monkeypatch):
+    monkeypatch.setattr(harness, "_ENDED_S", 0.3)
+    told = gcloud("exec setsid")
+    try:
+        with pytest.raises(RuntimeError, match="still answers"):
+            with bigtable_emulator():
+                pass
+    finally:
+        os.kill(int(told.read_text()), signal.SIGKILL)

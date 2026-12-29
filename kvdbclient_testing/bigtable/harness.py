@@ -1,7 +1,6 @@
 """Bigtable backend test harness: reuse a provided emulator, else start a local `gcloud` one."""
 
 import os
-import signal
 import socket
 import subprocess
 from contextlib import contextmanager
@@ -12,6 +11,17 @@ from ..base import BackendHarness
 
 _PROJECT = "IGNORE_ENVIRONMENT_PROJECT"
 _INSTANCE = "emulated_instance"
+#: The most seconds an emulator takes to let go of its port once it is ended.
+_ENDED_S = 10.0
+#: Runs an emulator for as long as another process holds this shell's input open: all of
+#: it ends once that is closed, by the process or by whatever ended the process. `gcloud`
+#: moves into a group of its own with the emulator, which outlives it where it ends alone.
+_HELD = """
+gcloud beta emulators bigtable start --host-port="$1" &
+read -r _
+kill -- "-$!" 2> /dev/null
+kill 0
+"""
 
 
 def _free_port() -> int:
@@ -20,17 +30,26 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _wait_for_port(host: str, port: int, timeout: float = 30.0) -> None:
+def _answers(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def _wait_for_port(
+    host: str, port: int, timeout: float = 30.0, ended: bool = False
+) -> None:
+    """Wait until an emulator answers there, or until one that was `ended` does no more."""
     deadline = monotonic() + timeout
-    while monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=1):
-                return
-        except OSError:
-            sleep(0.2)
-    raise RuntimeError(
-        f"bigtable emulator on {host}:{port} not ready within {timeout}s"
-    )
+    while _answers(host, port) == ended:
+        if monotonic() > deadline:
+            state = "still answers" if ended else "is not ready"
+            raise RuntimeError(
+                f"bigtable emulator on {host}:{port} {state} after {timeout}s"
+            )
+        sleep(0.05)
 
 
 @contextmanager
@@ -46,29 +65,22 @@ def bigtable_emulator():
     port = _free_port()
     host_port = f"localhost:{port}"
     proc = subprocess.Popen(
-        [
-            "gcloud",
-            "beta",
-            "emulators",
-            "bigtable",
-            "start",
-            f"--host-port={host_port}",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        ["sh", "-c", _HELD, "emulator", host_port],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # the group it ends is not to be its caller's
     )
     os.environ["BIGTABLE_EMULATOR_HOST"] = host_port
     try:
         _wait_for_port("localhost", port)
         yield host_port
     finally:
-        os.kill(proc.pid, signal.SIGTERM)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.kill(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+        proc.stdin.close()
+        proc.wait(timeout=_ENDED_S)
         os.environ.pop("BIGTABLE_EMULATOR_HOST", None)
+        # One that left the group would run on unseen, a process for every run.
+        _wait_for_port("localhost", port, _ENDED_S, ended=True)
 
 
 class _BigtableEmulatorHarness(BackendHarness):

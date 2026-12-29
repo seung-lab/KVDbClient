@@ -70,7 +70,7 @@ pytest -n auto --dist worksteal
 ```
 
 - Without `-n auto` they run one after another, three times as long on four processors.
-- Every test of a client runs on each backend: on HBase against a stand-in in the same process, on Bigtable against its emulator, the one at `BIGTABLE_EMULATOR_HOST` or else one the run starts with `gcloud beta emulators bigtable`. With neither, the Bigtable tests are skipped.
+- Every test of a client runs on each backend: on HBase against a stand-in in the same process, on Bigtable against its emulator, the one at `BIGTABLE_EMULATOR_HOST` or else one started with `gcloud beta emulators bigtable`, by each process of a run for itself. With neither, the Bigtable tests are skipped.
 - The tests of the parts in C are skipped where they are not built. `KVDBCLIENT_REQUIRE_NATIVE=1` makes them fail there instead, as in CI.
 - `tests/http2_host.py` is a host that misbehaves as a test tells it to: every test of the connections asks one, never the network.
 - With `KVDB_CONNECTION_PER_THREAD=0` the same tests run over Google's own connections.
