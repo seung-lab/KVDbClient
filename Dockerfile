@@ -10,7 +10,8 @@ RUN apt-get update && \
     echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
       > /etc/apt/sources.list.d/google-cloud-sdk.list && \
     apt-get update && \
-    apt-get install -y google-cloud-cli google-cloud-cli-bigtable-emulator && \
+    apt-get install -y google-cloud-cli google-cloud-cli-bigtable-emulator \
+      libnghttp2-dev libssl-dev && \
     rm -rf /var/lib/apt/lists/*
 
 COPY . /app

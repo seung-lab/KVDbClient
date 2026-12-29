@@ -1,3 +1,4 @@
+import functools
 from typing import Dict
 from typing import Union
 from typing import Iterable
@@ -146,8 +147,26 @@ def get_time_range_and_column_filter(
     """Keeps the columns' cells in the time range; with `latest`, each column's newest
     of them alone, with `versions` its newest so many, the limit following the time range
     so it counts only cells inside it; with `value_from`, only cells whose raw value is at
-    least those bytes.
+    least those bytes. The same filter for the same arguments, for nobody to change.
     """
+    if columns is not None and not isinstance(columns, attributes._Attribute):
+        columns = tuple(columns)
+    return _time_range_and_column_filter(
+        columns,
+        start_time,
+        end_time,
+        end_inclusive,
+        user_id,
+        latest,
+        value_from,
+        versions,
+    )
+
+
+@functools.lru_cache(maxsize=1024)
+def _time_range_and_column_filter(
+    columns, start_time, end_time, end_inclusive, user_id, latest, value_from, versions
+) -> RowFilter:
     time_filter = _get_time_range_filter(
         start_time=start_time, end_time=end_time, end_inclusive=end_inclusive
     )

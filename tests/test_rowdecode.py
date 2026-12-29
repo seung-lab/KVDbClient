@@ -741,9 +741,13 @@ def test_a_first_read_failing_in_a_column_s_reader_raises_and_keeps_the_decoder(
 ):
     write_node(client, 1, {CHILD: node_ids(10, 11)})
     monkeypatch.setattr(type(CHILD.serializer), "reader", reader)
+    for told in (decoder._Column.of, decoder._Column.apart):
+        told.__func__.cache_clear()
     with pytest.raises(TypeError, match="an unreadable value"):
         client.read_nodes(node_ids=node_ids(1), properties=CHILD)
     assert bigtable_client._rows is decoder
+    for told in (decoder._Column.of, decoder._Column.apart):
+        told.__func__.cache_clear()
 
 
 def test_a_client_without_the_compiled_decoder_imports_and_reads_through_the_library():

@@ -34,7 +34,7 @@ jobs:
 
     env:
       BIGTABLE_EMULATOR_HOST: localhost:8086
-      # The compiled decoder's tests fail, not skip, when it is not built.
+      # The tests of the parts in C fail, not skip, when one is not built.
       KVDBCLIENT_REQUIRE_NATIVE: "1"
 
     steps:
@@ -56,8 +56,9 @@ jobs:
 
       - name: Install dependencies
         run: |
+          sudo apt-get update && sudo apt-get install -y libnghttp2-dev libssl-dev
           python -m pip install --upgrade pip
-          pip install pytest pytest-cov hypothesis
+          pip install pytest pytest-cov hypothesis cryptography
           CFLAGS="-Wall -Wextra -Werror" pip install -e ".[overlap]" "google-cloud-bigtable${{ matrix.bigtable }}"
 
       - name: Run tests with coverage
@@ -119,14 +120,21 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
       - name: Tag
         run: git tag "v${{ needs.version.outputs.version }}"
+      # The wheel is built on a system old enough that it runs on every later one, and the
+      # libraries its parts in C use are put into it.
       - name: Build
+        env:
+          CIBW_BUILD: cp314-manylinux_x86_64
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_BEFORE_ALL: dnf install -y --enablerepo=powertools libnghttp2-devel openssl-devel
         run: |
-          pip install build auditwheel patchelf
-          python -m build
-          # PyPI refuses a wheel tagged `linux_x86_64`, as a compiled one is built.
-          # `auditwheel` tags it by the glibc it needs, and fails if it holds no decoder.
-          auditwheel repair --wheel-dir dist dist/*-linux_x86_64.whl
-          rm dist/*-linux_x86_64.whl
+          pip install build cibuildwheel
+          python -m build --sdist
+          python -m cibuildwheel --output-dir dist
+          # A part that did not compile is left out without an error; its source is there.
+          for part in _http2 _rowdecode _id_arrays; do
+            unzip -l dist/*.whl | grep -q "/$part\..*\.so$"
+          done
       # After the build, so one that fails leaves no tag behind.
       - name: Push the tag
         run: git push origin "v${{ needs.version.outputs.version }}"

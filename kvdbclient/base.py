@@ -15,6 +15,7 @@ import numpy as np
 from . import attributes
 from . import exceptions
 from . import basetypes
+from . import overlap
 from .serializers import pad_node_id
 from .serializers import serialize_key
 from .serializers import serialize_uint64
@@ -213,22 +214,40 @@ def key_batches(keys: typing.Sequence, size: int) -> list[typing.Sequence]:
     return [keys[at : at + size] for at in range(0, len(keys), size)]
 
 
-def fan_out(method, calls, workers: int) -> list[_Outcome]:
+def fan_out(method, calls, workers: int, turns: bool = False) -> list[_Outcome]:
     """
-    Each `method(*call)` on up to `workers` threads, in the order of `calls`; every call
-    runs to its outcome, one failing or not, as the lock callers need.
+    Each `method(*call)`, up to `workers` of them at once, in the order of `calls`; every
+    call runs to its outcome, one failing or not, as the lock callers need. With `turns`,
+    a client's `takes_turns`, they run on the calling thread, else on threads of theirs.
     """
-    outcomes = []
+
+    def outcome(call) -> _Outcome:
+        try:
+            return _Outcome(call, method(*call), None)
+        except Exception as error:
+            return _Outcome(call, None, error)
+
+    calls = list(calls)
+    if turns:
+        return [
+            one
+            for batch in key_batches(calls, workers)
+            for one in overlap.together(*(partial(outcome, call) for call in batch))
+        ]
     if not calls:
-        return outcomes
+        return []
     with ThreadPoolExecutor(max_workers=min(workers, len(calls))) as executor:
-        futures = [executor.submit(method, *call) for call in calls]
-        for call, future in zip(calls, futures):
-            try:
-                outcomes.append(_Outcome(call, future.result(), None))
-            except Exception as error:
-                outcomes.append(_Outcome(call, None, error))
-    return outcomes
+        return list(executor.map(outcome, calls))
+
+
+def all_of(method, calls, workers: int, turns: bool = False) -> list[object]:
+    """What each call of `fan_out` gives; the first of them that failed raises, once every
+    one has ended."""
+    outcomes = fan_out(method, calls, workers, turns)
+    for outcome in outcomes:
+        if outcome.error is not None:
+            raise outcome.error
+    return [outcome.result for outcome in outcomes]
 
 
 def _log_errors(logger: logging.Logger, outcomes: list[_Outcome], message: str) -> None:
@@ -239,14 +258,15 @@ def _log_errors(logger: logging.Logger, outcomes: list[_Outcome], message: str) 
 
 
 def _lock_each(
-    logger: logging.Logger, lock, unlock, root_ids, operation_id
+    logger: logging.Logger, lock, unlock, root_ids, operation_id, turns: bool
 ) -> list[_Outcome]:
     """Locks every root with `lock`; if any refuses, releases them all with `unlock`."""
     calls = [(root_id, operation_id) for root_id in root_ids]
-    locked = fan_out(lock, calls, LOCK_WORKERS)
+    locked = fan_out(lock, calls, LOCK_WORKERS, turns)
     _log_errors(logger, locked, _LOCK_FAILED)
     if not all(outcome.ok for outcome in locked):
-        _log_errors(logger, fan_out(unlock, calls, LOCK_WORKERS), _UNLOCK_FAILED)
+        unlocked = fan_out(unlock, calls, LOCK_WORKERS, turns)
+        _log_errors(logger, unlocked, _UNLOCK_FAILED)
     return locked
 
 
@@ -280,6 +300,9 @@ class SimpleClient(ABC):
     backend_name = None
     config_class = None
     default_client_info = None
+    # Whether its calls give way while they wait, as `overlap` has it, so that several run
+    # side by side on the thread that makes them.
+    takes_turns = False
     # Whether this client reads a fork's table through its sources; plain ones refuse it.
     opens_forks = False
     # The open table's fork marker; None for a plain table.
@@ -381,11 +404,9 @@ class SimpleClient(ABC):
         rows = [row for row in rows if not isinstance(row, SharedCell)]
         calls = [(self._write_rows, rows, slow_retry, block_size)]
         calls += [(self._add_to_cell, cell) for cell in shared]
-        for outcome in fan_out(
-            lambda write, *asked: write(*asked), calls, LOCK_WORKERS
-        ):
-            if outcome.error is not None:
-                raise outcome.error
+        all_of(
+            lambda write, *asked: write(*asked), calls, LOCK_WORKERS, self.takes_turns
+        )
 
     @abstractmethod
     def _write_rows(self, rows, slow_retry=True, block_size=2000):
@@ -850,7 +871,12 @@ class SimpleClient(ABC):
         while i_try < max_tries:
             root_ids = _with_future_roots(root_ids, future_root_ids_d.__getitem__)
             locked = _lock_each(
-                self.logger, self.lock_root, self.unlock_root, root_ids, operation_id
+                self.logger,
+                self.lock_root,
+                self.unlock_root,
+                root_ids,
+                operation_id,
+                self.takes_turns,
             )
             if all(outcome.ok for outcome in locked):
                 return True, root_ids
@@ -874,6 +900,7 @@ class SimpleClient(ABC):
             self.unlock_indefinitely_locked_root,
             root_ids,
             operation_id,
+            self.takes_turns,
         )
         failed_to_lock = [
             outcome.call[0]
@@ -884,7 +911,7 @@ class SimpleClient(ABC):
 
     def renew_locks(self, root_ids: np.uint64, operation_id: np.uint64) -> bool:
         calls = [(root_id, operation_id) for root_id in root_ids]
-        for outcome in fan_out(self.renew_lock, calls, LOCK_WORKERS):
+        for outcome in fan_out(self.renew_lock, calls, LOCK_WORKERS, self.takes_turns):
             root_id = outcome.call[0]
             if outcome.error is not None:
                 self.logger.error(
@@ -917,7 +944,9 @@ class SimpleClient(ABC):
             return None
         calls = list(zip(root_ids, operation_ids))
         timestamps = []
-        for outcome in fan_out(self.get_lock_timestamp, calls, LOCK_WORKERS):
+        for outcome in fan_out(
+            self.get_lock_timestamp, calls, LOCK_WORKERS, self.takes_turns
+        ):
             if outcome.error is not None:
                 root_id, op_id = outcome.call
                 self.logger.warning(f"({root_id}, {op_id}): {outcome.error}")

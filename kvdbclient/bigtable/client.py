@@ -37,6 +37,7 @@ from tenacity import wait_exponential
 from . import utils
 from . import BigTableConfig
 from . import get_client_info
+from .channel import data_client as make_data_client
 from .rowdecode import _rowdecode
 from .rowdecode import newest_cells
 from ..base import ClientWithIDGen
@@ -52,6 +53,7 @@ from ..base import log_lock_holders
 from .. import attributes
 from .. import basetypes
 from .. import exceptions
+from .. import overlap
 from ..rows import Cell
 from ..rows import WholeRow
 from ..serializers import deserialize_uint64
@@ -239,7 +241,7 @@ class Client(ClientWithIDGen, OperationLogger):
         # A data client passed in is shared, and closed only by the client that made it.
         owns_data_client = data_client is None
         if owns_data_client:
-            data_client = BigtableDataClient(
+            data_client = make_data_client(
                 **_client_kwargs(config, client_options={"api_endpoint": ENDPOINT})
             )
         self._data_client = data_client
@@ -276,6 +278,12 @@ class Client(ClientWithIDGen, OperationLogger):
     def close(self):
         if self._finalizer is not None:
             self._finalizer()
+
+    @property
+    def takes_turns(self) -> bool:
+        """Its calls over a lane give way, where turns can be taken."""
+        laned = getattr(self._data_client, "laned", None)
+        return laned is not None and overlap.greenlet is not None
 
     @property
     def _admin_table(self):

@@ -34,8 +34,8 @@ pip install kvdbclient
 | `kvdbclient[overlap]` | [reading several things at once](#read-several-things-at-once) |
 | `kvdbclient[extensions]` | [finding roots without the server](#find-roots-without-the-server), where PyChunkedGraph is not installed |
 
-- Two parts are written in C: one [takes Bigtable's answers apart into rows](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/bigtable/rowdecode/README.md), and one [sorts and matches arrays of IDs](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/id_arrays/README.md). Each page says why the part is there and what it gives. They come ready-made for Python 3.14 on x86-64 Linux. Elsewhere `pip` compiles them, which takes a C compiler.
-- Without them the package still installs and gives the same answers, only more slowly. `python -c "import kvdbclient.bigtable.rowdecode._rowdecode, kvdbclient.id_arrays._id_arrays"` fails where one is missing.
+- Three parts are written in C: one [takes Bigtable's answers apart into rows](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/bigtable/rowdecode/README.md), one [holds the connections to it](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/lanes/README.md), and one [sorts and matches arrays of IDs](https://github.com/seung-lab/KVDbClient/blob/main/kvdbclient/id_arrays/README.md). Each page says why the part is there and what it gives. They come ready-made for Python 3.14 on x86-64 Linux. Elsewhere `pip` compiles them, which takes a C compiler, and for the connections the headers of nghttp2 and OpenSSL.
+- Without them the package still installs and gives the same answers, only more slowly. `python -c "import kvdbclient.bigtable.rowdecode._rowdecode, kvdbclient.lanes._http2, kvdbclient.id_arrays._id_arrays"` fails where one is missing.
 
 ### How is it used
 ```python
@@ -71,6 +71,7 @@ client = get_client_class(info.TYPE)("my_table", info.CONFIG)
 | `PCG_BACKEND_TYPE` | `bigtable`, unless set, or `hbase` |
 | `BIGTABLE_PROJECT`, `BIGTABLE_INSTANCE` | the Google Cloud project and the Bigtable instance |
 | `HBASE_REST_URL` | the address of HBase's REST server |
+| `KVDB_CONNECTION_PER_THREAD` | `0` has all threads share the connections to Bigtable that Google's library makes, where each has its own otherwise |
 
 - A read of many IDs goes out as several requests. `MAX_ROW_KEY_COUNT`, a field of both configs, is the most IDs one of them asks for: 500 on Bigtable and 1,000 on HBase, unless set.
 
@@ -135,6 +136,7 @@ client.unlock_root(node, operation_id=5)
 | a program dies while it holds a lock | the lock runs out by itself; one taken for good stays until someone unlocks it |
 | a read of Bigtable fails on the way | it is sent again, by the rules of Google's library |
 | a part in C is missing, or does not fit the installed library of Google | that library does its work: the same answers, more slowly |
+| the machine reaches the internet through a proxy | calls go over the connections of Google's library, which know of proxies |
 
 ### What always holds
 | what | why |

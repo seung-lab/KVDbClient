@@ -7,8 +7,8 @@ when its turn comes again. `together` takes several in turn until all are done; 
 `beside` its caller takes a turn each time the caller has sent a request of its own, and
 goes to its end when the caller asks its `result`. Any function that reads through a client
 can be passed as it is: only what waits knows of the turns, by `sent`, or by `until` when
-it waits for work other threads do. A function run this way can run others the same way:
-its turns pass on to them, and it gives way while they wait.
+it waits for work that takes long, other threads' or a host's. A function run this way can
+run others the same way: its turns pass on to them, and it gives way while they wait.
 
 Two functions never compute at once, so none needs a lock. One must read nothing that
 another writes, and what it reads of storage must not change meanwhile.
@@ -22,6 +22,7 @@ import contextvars
 import functools
 import threading
 import time
+import typing
 from collections.abc import Callable, Sequence
 from concurrent import futures
 
@@ -33,6 +34,20 @@ except ImportError:
 #: How many C frames numpy looks back at from an operation on large arrays, to see
 #: whether it may write the result into one of them.
 _LOOKED_BACK = 10
+
+
+class Answer(typing.Protocol):
+    """What comes to the thread that waits for it, which takes it in itself."""
+
+    def done(self) -> bool:
+        """Whether all of it was taken in."""
+
+    def wait(self) -> None:
+        """Take in what comes until it is done."""
+
+
+#: What is waited for: work of other threads, and answers to this one.
+Awaited = Sequence[futures.Future | Answer]
 
 
 class _Thread(threading.local):
@@ -83,8 +98,8 @@ class Begun:
         self.seconds = 0.0
         #: The seconds since it began in which it had no turn, or gave one on.
         self.lost = 0.0
-        #: Work of other threads, no turn doing anything till some of it is done.
-        self.awaited: Sequence[futures.Future] = ()
+        #: What it waits for, no turn doing anything till some of it is done.
+        self.awaited: Awaited = ()
         self.caller = _me()
         self._function = function
         self._value: object = None
@@ -145,7 +160,7 @@ class Begun:
             giver.lost += took
             self._ended()
 
-    def give_way(self, awaited: Sequence[futures.Future] = ()) -> None:
+    def give_way(self, awaited: Awaited = ()) -> None:
         """Called by the function itself: the turn goes back to whoever gave it, till the
         next one, or the next once some of `awaited`, if any, is done."""
         self.awaited, left = awaited, time.perf_counter()
@@ -198,9 +213,7 @@ def _running() -> Begun | None:
     return next((one for one in begun() if one.runs()), None)
 
 
-def _wait_for(
-    functions: Sequence[Begun], awaited: Sequence[futures.Future] = ()
-) -> None:
+def _wait_for(functions: Sequence[Begun], awaited: Awaited = ()) -> None:
     """
     What runs waits for `functions`, or for some of `awaited`: each of them, and each
     other it began, takes a turn. It gives way first when it was begun beside another
@@ -215,9 +228,20 @@ def _wait_for(
     if (own := _running()) is not None:
         own.give_way(tasks)
     elif tasks:
-        futures.wait(tasks, return_when=futures.FIRST_COMPLETED)
+        _till_some_is_done(tasks)
     for one in each:
         one.go_on()
+
+
+def _till_some_is_done(tasks: Awaited) -> None:
+    """The thread waits, for other threads' work first, as an answer that has come keeps
+    till it is taken in; then for the first answer, which takes in the others beside it.
+    """
+    others = [task for task in tasks if isinstance(task, futures.Future)]
+    if others:
+        futures.wait(others, return_when=futures.FIRST_COMPLETED)
+    else:
+        tasks[0].wait()
 
 
 def sent() -> None:
@@ -233,9 +257,9 @@ def sent() -> None:
         one.go_on()
 
 
-def until(tasks: Sequence[futures.Future]) -> None:
-    """Told by whatever waits for `tasks`, work other threads do; returns once all are
-    done. Meanwhile a function begun beside another takes no turn, and those what runs
-    began itself take the turns they can."""
+def until(tasks: Awaited) -> None:
+    """Told by whatever waits for `tasks`; returns once all are done. Meanwhile a function
+    begun beside another takes no turn, and those what runs began itself take the turns
+    they can."""
     while left := [task for task in tasks if not task.done()]:
         _wait_for([], left)
