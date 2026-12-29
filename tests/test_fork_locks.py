@@ -84,6 +84,17 @@ def test_an_inherited_root_is_locked_for_good_only_under_a_lease_in_the_fork(for
     assert fork.lock_root_indefinitely(ROOT, OP, leased=True) is True
 
 
+def test_a_release_in_a_fork_leaves_the_locks_of_its_source(source, fork):
+    """An op of the source has the same id: both count theirs on from one number."""
+    for table in (source, fork):
+        assert table.lock_root(ROOT, OP)
+        assert table.lock_root_indefinitely(ROOT, OP, leased=True)
+    assert fork.release_root(ROOT, OP) is True
+    assert fork.lock_root(ROOT, HOLDER) is True
+    assert source.lock_root(ROOT, HOLDER) is False
+    assert source.renew_lock(ROOT, OP) and source.release_root(ROOT, OP) is True
+
+
 def test_an_op_id_reused_in_another_table_is_not_inherited(source, fork, second):
     """The source's op began past `TF1`; the fork's own op of that id, by `TF2`."""
     _log(fork, T2)

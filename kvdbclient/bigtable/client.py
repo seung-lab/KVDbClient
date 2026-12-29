@@ -644,6 +644,20 @@ class Client(ClientWithIDGen, OperationLogger):
         filter_ = utils.get_held_lock_filter(lock_column, operation_id)
         return self._delete_lock_if(row_key, filter_, lock_column)
 
+    def release_root(self, root_id: np.uint64, operation_id: np.uint64) -> bool:
+        """The contract's two unlocks, in one step but where another operation has the
+        temporal lock, or this one no indefinite lock."""
+        lock, for_good = (
+            attributes.Concurrency.Lock,
+            attributes.Concurrency.IndefiniteLock,
+        )
+        released = self._check_and_mutate(
+            serialize_uint64(root_id),
+            utils.get_both_held_filter(lock, for_good, operation_id),
+            true_case_mutations=[_delete_range(lock), _delete_range(for_good)],
+        )
+        return released or super().release_root(root_id, operation_id)
+
     def renew_lock_by_row_key(self, row_key: bytes, operation_id: np.uint64) -> bool:
         lock_column = attributes.Concurrency.Lock
         filter_ = utils.get_held_lock_filter(lock_column, operation_id)

@@ -213,6 +213,21 @@ class TestRowsAlike:
         assert self._held(client) == self.COUNT
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_a_release_lets_go_of_both_locks_in_one_step(client, monkeypatch, held):
+    """Whether the lock that runs out is on the root still, or gone."""
+    root, op = np.uint64(100), np.uint64(1)
+    write_node(client, root, {CHILD: node_ids(10)})
+    assert not held or client.lock_root(root, op)
+    assert client.lock_root_indefinitely(root, op)
+    asked, ask = [], client._check_and_mutate
+    monkeypatch.setattr(
+        client, "_check_and_mutate", lambda *a, **kw: asked.append(a) or ask(*a, **kw)
+    )
+    assert client.release_root(root, op) is True and len(asked) == 1
+    assert client.lock_root(root, np.uint64(2))
+
+
 def test_renewing_a_superseded_root_lock_fails(client):
     root, op = np.uint64(100), np.uint64(1)
     client.lock_root(root, op)

@@ -501,6 +501,7 @@ _KEEPS_WHAT_IS_KEPT = frozenset(
         "unlock_indefinitely_locked_by_row_key",
         "unlock_indefinitely_locked_root",
         "unlock_root",
+        "release_root",
         "create_node_id",
         "create_node_ids",
         "create_operation_id",
