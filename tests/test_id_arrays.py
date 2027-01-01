@@ -92,7 +92,7 @@ def test_unique_of_what_is_no_rows_of_numbers_is_numpy_s():
 
 
 @pytest.mark.parametrize("dtype", [np.uint64, np.int64])
-@pytest.mark.parametrize("size, others", product((0, 9, 700), (0, 9, 600)))
+@pytest.mark.parametrize("size, others", product((0, 9, 23, 700), (0, 9, 600)))
 @pytest.mark.parametrize("name", ["union1d", "setdiff1d", "intersect1d"])
 def test_two_arrays_are_joined_and_parted_as_numpy_does(name, rng, size, others, dtype):
     ours, numpy_s = getattr(id_arrays, name), getattr(np, name)

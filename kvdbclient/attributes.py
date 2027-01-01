@@ -101,6 +101,8 @@ class Connectivity:
         serializer=serializers.NumPyArray(dtype=basetypes.EDGE_AREA),
     )
 
+    # What an ingest of PyChunkedGraph hands from layer to layer. Once it is done it gives
+    # this family an age limit, so a column a graph needs later goes into another one.
     AtomicCrossChunkEdge = _AttributeArray(
         pattern=b"atomic_cross_edges_%d",
         family_id="3",

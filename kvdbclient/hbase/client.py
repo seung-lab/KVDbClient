@@ -115,16 +115,19 @@ class Client(ClientWithIDGen, OperationLogger):
         """DELETE `row_key`, or the column or cell that `parts` name under it."""
         self._session.delete(self._row_url(row_key, *parts))
 
-    def _put_schema(self, column_schemas: list[dict[str, str]]) -> None:
-        schema = {"name": self._table_id, "ColumnSchema": column_schemas}
-        resp = self._session.put(self._table_url("/schema"), json=schema)
-        resp.raise_for_status()
+    def _send_schema(self, send, families: list[ColumnFamilyConfig]) -> None:
+        """By PUT a table gets these families alone: one that is there loses any other,
+        with its cells. By POST it gets them beside those it has, or in place of its own
+        of the same name."""
+        entries = [_schema_entry(family) for family in families]
+        schema = {"name": self._table_id, "ColumnSchema": entries}
+        send(self._table_url("/schema"), json=schema).raise_for_status()
 
     def _table_exists(self) -> bool:
         return self._session.get(self._table_url("/schema")).status_code == 200
 
     def _create_storage(self, column_families) -> None:
-        self._put_schema([_schema_entry(family) for family in column_families])
+        self._send_schema(self._session.put, column_families)
 
     def create_column_family(self, family_id, gc_rule=None):
         if isinstance(family_id, ColumnFamilyConfig):
@@ -135,7 +138,10 @@ class Client(ClientWithIDGen, OperationLogger):
                 max_versions=getattr(gc_rule, "max_num_versions", None),
                 max_age=getattr(gc_rule, "max_age", None),
             )
-        self._put_schema([_schema_entry(column_family)])
+        self._send_schema(self._session.post, [column_family])
+
+    def update_column_family(self, column_family: ColumnFamilyConfig) -> None:
+        self._send_schema(self._session.post, [column_family])
 
     def mutate_row(
         self,

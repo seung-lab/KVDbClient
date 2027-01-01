@@ -43,6 +43,14 @@ class TestAttribute:
         assert OperationLogs.UserID.family_id == "2"
 
 
+def test_nothing_a_graph_needs_lives_in_the_family_that_expires():
+    """PyChunkedGraph has storage delete what an ingest left in family 3: the supervoxel
+    pairs of its layers. Fake edges and stale times there are version 2's."""
+    keys = {key for family, key in _Attribute._attributes if family == "3"}
+    pairs = {b"atomic_cross_edges_%d" % layer for layer in range(20)}
+    assert keys - pairs == {b"fake_edges", b"stale_ts"} and pairs <= keys
+
+
 class TestAttributeArray:
     def test_getitem(self):
         attr = Connectivity.AtomicCrossChunkEdge[3]

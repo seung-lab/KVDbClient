@@ -1,5 +1,6 @@
 # pylint: disable=missing-docstring
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 
 import numpy as np
@@ -9,10 +10,13 @@ from urllib3.connection import HTTPConnection
 from kvdbclient import attributes
 from kvdbclient import exceptions
 from kvdbclient.attributes import TableMeta
+from kvdbclient.base import ColumnFamilyConfig
 from kvdbclient.base import SharedCell
 from kvdbclient.serializers import serialize_uint64
 
+from helpers import CHILD
 from helpers import node_ids
+from helpers import write_node
 
 pytestmark = pytest.mark.parametrize("backend", ["hbase"], indirect=True)
 
@@ -51,6 +55,24 @@ def test_a_shared_cell_is_written_only_while_its_row_s_lock_is_held(
     client.write([slow])
     (cell,) = client.read_node(node, properties=column)
     assert cell.value.tolist() == [[1, 2], [3, 4]]
+
+
+def test_new_limits_change_the_schema_of_their_family_alone(client):
+    def families():
+        schema = client._session.get(client._table_url("/schema")).json()
+        return {one["name"]: one for one in schema["ColumnSchema"]}
+
+    before = families()
+    client.update_column_family(ColumnFamilyConfig("3", max_age=timedelta(days=30)))
+    assert families() == before | {"3": {"name": "3", "TTL": str(30 * 24 * 3600)}}
+    assert len(before) == 5
+
+
+def test_a_schema_sent_whole_takes_the_other_families_cells(client):
+    """As HBase does it: why no family is sent so to a table that is there."""
+    write_node(client, 100, {CHILD: node_ids(1)})
+    client._send_schema(client._session.put, [ColumnFamilyConfig("3")])
+    assert not client.read_node(np.uint64(100))
 
 
 def test_a_client_that_opens_no_forks_refuses_a_fork_table(client):

@@ -8,6 +8,8 @@ from kvdbclient.attributes import _Attribute
 from kvdbclient.base import ColumnFamilyConfig
 from kvdbclient.serializers import String
 
+from helpers import CHILD
+from helpers import node_ids
 from helpers import write_node
 
 EXTRA_FAMILY = "5"
@@ -49,6 +51,26 @@ class TestCreateTable:
 def test_a_created_family_holds_cells(client, family):
     client.create_column_family(family)
     assert _holds_an_extra_cell(client)
+
+
+def test_a_family_made_or_changed_leaves_the_others_their_cells(client):
+    write_node(client, 7, {CHILD: node_ids(1, 2)})
+    held = client.read_node(np.uint64(7))
+    client.create_column_family(ColumnFamilyConfig(EXTRA_FAMILY))
+    client.update_column_family(ColumnFamilyConfig("3", max_age=timedelta(days=30)))
+    assert held and client.read_node(np.uint64(7)).keys() == held.keys()
+    assert client.read_table_meta() is not None
+
+
+def test_a_family_with_new_limits_keeps_what_is_within_them(client):
+    """Set once more they stay as they are."""
+    client.create_column_family(EXTRA_FAMILY)
+    assert _holds_an_extra_cell(client)
+    for _ in range(2):
+        month = ColumnFamilyConfig(EXTRA_FAMILY, max_age=timedelta(days=30))
+        client.update_column_family(month)
+        kept = client.read_node(np.uint64(100), properties=EXTRA_COLUMN)
+        assert kept[0].value == "kept"
 
 
 class TestTableMeta:
