@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime
 from datetime import timedelta
@@ -321,6 +322,36 @@ def test_a_family_with_both_limits_collects_by_both(client_no_table):
     rule = client_no_table._admin_table.list_column_families()["5"].gc_rule
     expected = [MaxVersionsGCRule(1), MaxAgeGCRule(timedelta(days=1))]
     assert rule == GCRuleIntersection(expected)
+
+
+def test_new_limits_take_the_place_of_a_family_s_own(client):
+    """And change no other family's. None at all takes its own away."""
+
+    def rules():
+        families = client._admin_table.list_column_families()
+        return {name: family.gc_rule for name, family in families.items()}
+
+    before = rules()
+    client.update_column_family(ColumnFamilyConfig("1", max_age=timedelta(days=30)))
+    assert rules() == before | {"1": MaxAgeGCRule(timedelta(days=30))}
+    client.update_column_family(ColumnFamilyConfig("1"))
+    assert rules() == before | {"1": None}
+
+
+def test_what_is_past_a_family_s_new_limit_goes(client):
+    """By the age each cell has of its own, not from when the limit was set."""
+    pairs = attributes.Connectivity.AtomicCrossChunkEdge[2]  # of that family
+    links = attributes.Connectivity.CrossChunkEdge[2]  # of another
+    value, now = node_ids([1, 2]), datetime.now(timezone.utc)
+    for node, days in ((100, 31), (101, 29)):
+        when = client.get_compatible_timestamp(now - timedelta(days=days))
+        write_node(client, node, {pairs: value, links: value}, when)
+    client.update_column_family(ColumnFamilyConfig("3", max_age=timedelta(days=30)))
+    until = time.monotonic() + 20
+    while pairs in client.read_node(np.uint64(100)) and time.monotonic() < until:
+        time.sleep(0.2)
+    held = [set(client.read_node(np.uint64(node))) for node in (100, 101)]
+    assert held == [{links}, {pairs, links}]
 
 
 def test_no_client_writes_the_library_s_metrics(backend, monkeypatch):

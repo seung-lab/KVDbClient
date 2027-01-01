@@ -385,6 +385,10 @@ class Client(ClientWithIDGen, OperationLogger):
         f = self._admin_table.column_family(family_id, gc_rule=gc_rule)
         f.create()
 
+    def update_column_family(self, column_family: ColumnFamilyConfig) -> None:
+        name, rule = column_family.family_id, _gc_rule(column_family)
+        self._admin_table.column_family(name, gc_rule=rule).update()
+
     def mutate_row(
         self,
         row_key: bytes,

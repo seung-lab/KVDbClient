@@ -213,11 +213,7 @@ def _make_handler_class(data: HBaseMockData):
 
             # PUT /{table}/schema
             if parts[1] == "schema":
-                body = self._json_body()
-                with data.lock:
-                    data.table_schemas[table] = body
-                    data.tables.setdefault(table, {})
-                return self._send()
+                return self._take_schema(table, whole=True)
 
             # PUT /{table}/scanner
             if parts[1] == "scanner":
@@ -240,10 +236,31 @@ def _make_handler_class(data: HBaseMockData):
                         _RestCell.parse(cell).put_into(row_dict)
             return self._send()
 
+        def _take_schema(self, table: str, whole: bool):
+            """A `whole` schema is all the table has: a family it does not name goes with
+            its cells. Any other adds its families, or changes those that are there."""
+            sent = self._json_body()
+            with data.lock:
+                held = {} if whole else data.table_schemas.get(table, {})
+                families = {one["name"]: one for one in held.get("ColumnSchema", [])}
+                families |= {one["name"]: one for one in sent["ColumnSchema"]}
+                schema = {"name": table, "ColumnSchema": [*families.values()]}
+                data.table_schemas[table] = schema
+                rows = data.tables.setdefault(table, {})
+                for row_key, row in [*rows.items()]:
+                    for column in [*row]:
+                        if column.partition(":")[0] not in families:
+                            row[column] = []
+                        _prune(rows, row_key, row, column)
+            return self._send()
+
         # -- POST (atomic increment) ---------------------------------------
 
         def do_POST(self):
             parts, _ = self._parse()
+            # POST /{table}/schema
+            if parts[1:] == ["schema"]:
+                return self._take_schema(parts[0], whole=False)
             if len(parts) < 3:
                 return self._send(400)
             table = parts[0]

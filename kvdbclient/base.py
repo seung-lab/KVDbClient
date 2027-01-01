@@ -621,6 +621,11 @@ class SimpleClient(ABC):
         """Create a column family on the table."""
 
     @abstractmethod
+    def update_column_family(self, column_family: ColumnFamilyConfig) -> None:
+        """Give a column family of the table the limits of `column_family` in place of its
+        own. What is past them already goes as well, whenever storage next compacts."""
+
+    @abstractmethod
     def delete_cells(self, mutations, row_keys_to_delete=None):
         """Delete specific cell versions and/or entire rows."""
 
